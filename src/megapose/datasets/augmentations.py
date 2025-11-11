@@ -360,7 +360,9 @@ class DepthBackgroundDropoutTransform(SceneObservationTransform):
 
     def __call__(self, obs: SceneObservation) -> SceneObservation:
         assert obs.depth is not None
-        assert obs.segmentation is not None
+        # Skip if segmentation is not available
+        if obs.segmentation is None:
+            return obs
 
         # Set background to zero
         depth = np.copy(obs.depth)
@@ -388,7 +390,10 @@ class ReplaceBackgroundTransform(SceneObservationTransform):
 
     def __call__(self, obs: SceneObservation) -> SceneObservation:
         assert obs.rgb is not None
-        assert obs.segmentation is not None
+        # Skip if segmentation is not available
+        if obs.segmentation is None:
+            return obs
+            
         rgb = obs.rgb.copy()
         h, w, c = rgb.shape
         rgb_bg_pil = self.get_bg_image(random.randint(0, len(self.image_dataset) - 1))
@@ -409,17 +414,22 @@ class VOCBackgroundAugmentation(ReplaceBackgroundTransform):
 
 class CropResizeToAspectTransform(SceneObservationTransform):
     def __init__(self, resize: Resolution = (480, 640)):
-        assert resize[1] >= resize[0]
+        # Allow both landscape and portrait orientations
         self.resize = resize
-        self.aspect = max(resize) / min(resize)
+        # Calculate aspect ratio as width/height
+        # resize is (height, width), so aspect = resize[1] / resize[0]
+        self.aspect = resize[1] / resize[0] if resize[0] > 0 else 1.0
+        self.is_landscape = resize[1] >= resize[0]
 
     def __call__(self, obs: SceneObservation) -> SceneObservation:
         assert obs.rgb is not None
-        assert obs.segmentation is not None
         assert obs.binary_masks is None
         assert obs.camera_data is not None
         assert obs.object_datas is not None
-        assert obs.segmentation.dtype == np.uint32
+        
+        has_segmentation = obs.segmentation is not None
+        if has_segmentation:
+            assert obs.segmentation.dtype == np.uint32
 
         rgb_pil = PIL.Image.fromarray(obs.rgb)
         w, h = rgb_pil.size
@@ -427,25 +437,55 @@ class CropResizeToAspectTransform(SceneObservationTransform):
         if (h, w) == self.resize:
             return obs
 
-        segmentation_pil = PIL.Image.fromarray(obs.segmentation)
-        assert segmentation_pil.mode == "I"
+        segmentation_pil = None
+        if has_segmentation:
+            segmentation_pil = PIL.Image.fromarray(obs.segmentation)
+            assert segmentation_pil.mode == "I"
         depth_pil = None
         if obs.depth is not None:
             assert obs.depth.dtype == np.float32
             depth_pil = PIL.Image.fromarray(obs.depth)
             assert depth_pil.mode == "F"
 
-        # Match the width on input image with an image of target aspect ratio.
-        if not np.isclose(w / h, self.aspect):
-            r = self.aspect
-            crop_h = w * 1 / r
-            x0, y0 = w / 2, h / 2
-            crop_box_size = (crop_h, w)
-            crop_h, crop_w = min(crop_box_size), max(crop_box_size)
-            x1, y1, x2, y2 = x0 - crop_w / 2, y0 - crop_h / 2, x0 + crop_w / 2, y0 + crop_h / 2
+        # Track transformations for bbox updates when segmentation is missing
+        crop_offset_x = 0.0
+        crop_offset_y = 0.0
+
+        # Calculate input aspect ratio (width/height)
+        input_aspect = w / h
+        
+        # Match the input image to target aspect ratio by cropping if needed
+        if not np.isclose(input_aspect, self.aspect):
+            if self.is_landscape:
+                # Target is landscape (w >= h): crop height to match
+                # Keep full width, crop height
+                crop_h = w / self.aspect
+                x0, y0 = w / 2, h / 2
+                crop_w = w
+                x1, y1, x2, y2 = x0 - crop_w / 2, y0 - crop_h / 2, x0 + crop_w / 2, y0 + crop_h / 2
+            else:
+                # Target is portrait (h > w): crop width to match
+                # Keep full height, crop width
+                crop_w = h * self.aspect
+                x0, y0 = w / 2, h / 2
+                crop_h = h
+                x1, y1, x2, y2 = x0 - crop_w / 2, y0 - crop_h / 2, x0 + crop_w / 2, y0 + crop_h / 2
+            
+            # Clamp crop box to image bounds
+            x1 = max(0, min(x1, w))
+            y1 = max(0, min(y1, h))
+            x2 = max(0, min(x2, w))
+            y2 = max(0, min(y2, h))
+            
             box = (x1, y1, x2, y2)
+            crop_offset_x = x1
+            crop_offset_y = y1
+            crop_w = x2 - x1
+            crop_h = y2 - y1
+            
             rgb_pil = rgb_pil.crop(box)
-            segmentation_pil = segmentation_pil.crop(box)
+            if segmentation_pil is not None:
+                segmentation_pil = segmentation_pil.crop(box)
             if depth_pil is not None:
                 depth_pil = depth_pil.crop(box)
             new_K = get_K_crop_resize(
@@ -459,9 +499,13 @@ class CropResizeToAspectTransform(SceneObservationTransform):
 
         # Resize to target size
         w, h = rgb_pil.size
-        w_resize, h_resize = max(self.resize), min(self.resize)
+        # self.resize is (height, width)
+        h_resize, w_resize = self.resize[0], self.resize[1]
+        scale_x = w_resize / w
+        scale_y = h_resize / h
         rgb_pil = rgb_pil.resize((w_resize, h_resize), resample=PIL.Image.BILINEAR)
-        segmentation_pil = segmentation_pil.resize((w_resize, h_resize), resample=PIL.Image.NEAREST)
+        if segmentation_pil is not None:
+            segmentation_pil = segmentation_pil.resize((w_resize, h_resize), resample=PIL.Image.NEAREST)
         if depth_pil is not None:
             depth_pil = depth_pil.resize((w_resize, h_resize), resample=PIL.Image.NEAREST)
         box = (0, 0, w, h)
@@ -476,18 +520,57 @@ class CropResizeToAspectTransform(SceneObservationTransform):
         new_obs.camera_data.K = new_K
         new_obs.camera_data.resolution = (h_resize, w_resize)
         new_obs.rgb = np.array(rgb_pil, dtype=np.uint8)
-        new_obs.segmentation = np.array(segmentation_pil, dtype=np.int32)
+        if segmentation_pil is not None:
+            new_obs.segmentation = np.array(segmentation_pil, dtype=np.int32)
+        else:
+            new_obs.segmentation = None
         if depth_pil is not None:
             new_obs.depth = np.array(depth_pil, dtype=np.float_)
 
         # Update modal object bounding boxes
-        dets_gt = make_detections_from_segmentation(new_obs.segmentation[None])[0]
-        new_object_datas = []
-        for obj in obs.object_datas:
-            if obj.unique_id in dets_gt:
-                new_obj = dataclasses.replace(
-                    obj, bbox_modal=dets_gt[obj.unique_id], bbox_amodal=None, visib_fract=None
-                )
-                new_object_datas.append(new_obj)
-        new_obs.object_datas = new_object_datas
+        if has_segmentation:
+            # Use segmentation to recompute bounding boxes
+            dets_gt = make_detections_from_segmentation(new_obs.segmentation[None])[0]
+            new_object_datas = []
+            for obj in obs.object_datas:
+                if obj.unique_id in dets_gt:
+                    new_obj = dataclasses.replace(
+                        obj, bbox_modal=dets_gt[obj.unique_id], bbox_amodal=None, visib_fract=None
+                    )
+                    new_object_datas.append(new_obj)
+            new_obs.object_datas = new_object_datas
+        else:
+            # Manually transform bounding boxes when segmentation is not available
+            new_object_datas = []
+            for obj in obs.object_datas:
+                if obj.bbox_modal is not None:
+                    # Transform bbox: first crop, then resize
+                    bbox = obj.bbox_modal.copy()  # [x1, y1, x2, y2]
+                    # Apply crop offset
+                    bbox[0] -= crop_offset_x
+                    bbox[2] -= crop_offset_x
+                    bbox[1] -= crop_offset_y
+                    bbox[3] -= crop_offset_y
+                    # Clamp to cropped image bounds
+                    bbox[0] = max(0, min(bbox[0], w))
+                    bbox[2] = max(0, min(bbox[2], w))
+                    bbox[1] = max(0, min(bbox[1], h))
+                    bbox[3] = max(0, min(bbox[3], h))
+                    # Apply resize scaling
+                    bbox[0] *= scale_x
+                    bbox[2] *= scale_x
+                    bbox[1] *= scale_y
+                    bbox[3] *= scale_y
+                    # Clamp to resized image bounds
+                    bbox[0] = max(0, min(bbox[0], w_resize))
+                    bbox[2] = max(0, min(bbox[2], w_resize))
+                    bbox[1] = max(0, min(bbox[1], h_resize))
+                    bbox[3] = max(0, min(bbox[3], h_resize))
+                    # Only keep objects with valid (non-empty) bounding boxes
+                    if bbox[2] > bbox[0] and bbox[3] > bbox[1]:
+                        new_obj = dataclasses.replace(
+                            obj, bbox_modal=bbox, bbox_amodal=None, visib_fract=None
+                        )
+                        new_object_datas.append(new_obj)
+            new_obs.object_datas = new_object_datas
         return new_obs

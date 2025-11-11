@@ -40,7 +40,7 @@ from megapose.datasets.bop_scene_dataset import BOPDataset, remap_bop_targets
 from megapose.datasets.deepim_modelnet import DeepImModelNetDataset
 from megapose.datasets.gso_dataset import GoogleScannedObjectDataset
 from megapose.datasets.modelnet_object_dataset import ModelNetObjectDataset
-from megapose.datasets.object_dataset import RigidObjectDataset
+from megapose.datasets.object_dataset import RigidObject, RigidObjectDataset
 from megapose.datasets.scene_dataset import SceneDataset
 from megapose.datasets.shapenet_object_dataset import ShapeNetObjectDataset
 from megapose.datasets.urdf_dataset import UrdfDataset
@@ -183,7 +183,8 @@ def make_scene_dataset(
     # Datasets in webdataset format
     elif ds_name.startswith("webdataset."):
         ds_name = ds_name[len("webdataset.") :]
-        ds = WebSceneDataset(WDS_DS_DIR / ds_name)
+        # Do not require segmentation files for custom WebDatasets
+        ds = WebSceneDataset(WDS_DS_DIR / ds_name, load_segmentation=False)
 
     else:
         raise ValueError(ds_name)
@@ -327,6 +328,22 @@ def make_object_dataset(ds_name: str) -> RigidObjectDataset:
                 ).tolist()
             )
             ds = ds.filter_objects(keep_labels)
+
+    elif ds_name == "esa_meshes":
+        ds_dir = LOCAL_DATA_DIR / "esa_meshes"
+        objects = []
+        for obj_dir in ds_dir.iterdir():
+            if not obj_dir.is_dir():
+                continue
+            # find a mesh file
+            mesh_path = None
+            for fn in obj_dir.iterdir():
+                if fn.suffix.lower() in {".obj", ".ply", ".bam"}:
+                    mesh_path = fn
+                    break
+            assert mesh_path is not None, f"No mesh found for {obj_dir}"
+            objects.append(RigidObject(label=obj_dir.name, mesh_path=mesh_path, mesh_units="m"))
+        ds = RigidObjectDataset(objects)
 
     else:
         raise ValueError(ds_name)

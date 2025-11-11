@@ -136,27 +136,31 @@ def load_scene_ds_obs(
 ) -> SceneObservation:
 
     assert isinstance(sample["rgb.png"], bytes)
-    assert isinstance(sample["segmentation.png"], bytes)
-    assert isinstance(sample["depth.png"], bytes)
     assert isinstance(sample["camera_data.json"], bytes)
     assert isinstance(sample["infos.json"], bytes)
 
     rgb = np.array(imageio.imread(io.BytesIO(sample["rgb.png"])))
-    segmentation = np.array(imageio.imread(io.BytesIO(sample["segmentation.png"])))
-    segmentation = np.asarray(segmentation, dtype=np.uint32)
+
+    # Segmentation is optional: only load if present
+    segmentation = None
+    if "segmentation.png" in sample and isinstance(sample["segmentation.png"], bytes):
+        segmentation = np.array(imageio.imread(io.BytesIO(sample["segmentation.png"])))
+        segmentation = np.asarray(segmentation, dtype=np.uint32)
+
+    # Depth is optional unless explicitly requested via load_depth
     depth = None
-    if load_depth:
+    if load_depth and "depth.png" in sample and isinstance(sample["depth.png"], bytes):
         depth = imageio.imread(io.BytesIO(sample["depth.png"]))
         depth = np.asarray(depth, dtype=np.float32)
         depth /= depth_scale
 
-    object_datas_json: List[DataJsonType] = json.loads(sample["object_datas.json"])
+    object_datas_json: List[DataJsonType] = json.loads(sample["object_datas.json"])  # type: ignore[arg-type]
     object_datas = [ObjectData.from_json(d) for d in object_datas_json]
     for obj in object_datas:
         obj.label = label_format.format(label=obj.label)
 
-    camera_data = CameraData.from_json(sample["camera_data.json"])
-    infos = ObservationInfos.from_json(sample["infos.json"])
+    camera_data = CameraData.from_json(sample["camera_data.json"])  # type: ignore[arg-type]
+    infos = ObservationInfos.from_json(sample["infos.json"])  # type: ignore[arg-type]
 
     return SceneObservation(
         rgb=rgb,
@@ -205,14 +209,19 @@ class WebSceneDataset(SceneDataset):
         tar = tarfile.open(self.wds_dir / shard_fname)
 
         sample: Dict[str, Union[bytes, str]] = dict()
-        for k in (
+        required_keys: List[str] = [
             "rgb.png",
-            "segmentation.png",
-            "depth.png",
             "infos.json",
             "object_datas.json",
             "camera_data.json",
-        ):
+        ]
+        # Conditionally require depth/segmentation files
+        if self.load_segmentation:
+            required_keys.append("segmentation.png")
+        if self.load_depth:
+            required_keys.append("depth.png")
+
+        for k in required_keys:
             tar_file = tar.extractfile(f"{key}.{k}")
             assert tar_file is not None
             sample[k] = tar_file.read()

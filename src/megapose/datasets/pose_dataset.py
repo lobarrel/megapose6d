@@ -228,7 +228,8 @@ class PoseDataset(torch.utils.data.IterableDataset):
         If there are no objects that satisfy this condition in the observation, returns None.
         """
 
-        obs = remove_invisible_objects(obs)
+        if obs.segmentation is not None:
+            obs = remove_invisible_objects(obs)
 
         start = time.time()
         timings = dict()
@@ -253,7 +254,11 @@ class PoseDataset(torch.utils.data.IterableDataset):
         timings["depth_augmentation"] = time.time() - s
 
         s = time.time()
-        unique_ids_visible = set(np.unique(obs.segmentation))
+        # Determine visible objects based on segmentation if available, otherwise use bbox validity
+        unique_ids_visible = None
+        if obs.segmentation is not None:
+            unique_ids_visible = set(np.unique(obs.segmentation))
+        
         valid_objects = []
 
         assert obs.object_datas is not None
@@ -262,8 +267,21 @@ class PoseDataset(torch.utils.data.IterableDataset):
         for obj in obs.object_datas:
             assert obj.bbox_modal is not None
             valid = False
-            if obj.unique_id in unique_ids_visible and np.all(obj.bbox_modal) >= 0:
-                valid = True
+            # If segmentation is available, check visibility through segmentation
+            # Otherwise, just check that bbox is valid (all coordinates >= 0)
+            if unique_ids_visible is not None:
+                if obj.unique_id in unique_ids_visible and np.all(obj.bbox_modal) >= 0:
+                    valid = True
+            else:
+                # No segmentation: rely on bbox validity and bounds checking
+                if np.all(obj.bbox_modal >= 0):
+                    # Also check that bbox is within image bounds
+                    h, w = obs.rgb.shape[:2]
+                    if (obj.bbox_modal[0] < w and obj.bbox_modal[2] > 0 and
+                        obj.bbox_modal[1] < h and obj.bbox_modal[3] > 0 and
+                        obj.bbox_modal[2] > obj.bbox_modal[0] and
+                        obj.bbox_modal[3] > obj.bbox_modal[1]):
+                        valid = True
 
             if valid and self.min_area is not None:
                 bbox = obj.bbox_modal

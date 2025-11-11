@@ -117,6 +117,22 @@ def train_on_gso(
     return cfg
 
 
+def train_on_space_dataset(cfg: TrainingConfig) -> TrainingConfig:
+    cfg.input_resize = (640, 480)  # Adjust as needed
+    cfg.train_datasets.append(
+        DatasetConfig(
+            ds_name="webdataset.space_dataset",  # Points to your webdataset folder
+            mesh_obj_ds_name="esa_meshes",  # Your mesh dataset name
+            renderer_obj_ds_name="esa_meshes",  # Renderer-compatible meshes
+        )
+    )
+    cfg.n_symmetries_batch = 1
+    cfg.rgb_augmentation = False
+    cfg.background_augmentation = False
+    cfg.depth_augmentation = False
+    return cfg
+
+
 def make_refiner_cfg(cfg: TrainingConfig) -> TrainingConfig:
     cfg.hypotheses_init_method = "refiner_gt+noise"
     cfg.n_hypotheses = 1
@@ -261,6 +277,10 @@ def update_cfg_with_config_id(cfg: TrainingConfig, config_id: str) -> TrainingCo
     elif config_id == "coarse-gso_shapenet-6hypothesis":
         cfg = make_coarse_cfg(cfg)
         cfg = train_on_gso_and_shapenet(cfg)
+
+    elif config_id == "refiner-space-dataset":
+        cfg = make_refiner_cfg(cfg)  # or make_coarse_cfg(cfg)
+        cfg = train_on_space_dataset(cfg)
 
     else:
         raise ValueError("Unknown config")

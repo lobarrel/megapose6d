@@ -232,8 +232,9 @@ class WebSceneDataset(SceneDataset):
 
 
 class IterableWebSceneDataset(IterableSceneDataset):
-    def __init__(self, web_scene_dataset: WebSceneDataset, buffer_size: int = 1):
+    def __init__(self, web_scene_dataset: WebSceneDataset, buffer_size: int = 1, deterministic: bool = False):
         self.web_scene_dataset = web_scene_dataset
+        self.deterministic = deterministic
 
         load_scene_ds_obs_ = partial(
             load_scene_ds_obs,
@@ -248,12 +249,16 @@ class IterableWebSceneDataset(IterableSceneDataset):
             for sample in samples:
                 yield load_scene_ds_obs_(sample)
 
-        self.datapipeline = wds.DataPipeline(
+        pipeline_steps = [
             wds.ResampledShards(self.web_scene_dataset.get_tar_list()),
             tarfile_to_samples(),
             load_scene_ds_obs_iterator,
-            wds.shuffle(buffer_size),
-        )
+        ]
+        # Only shuffle if not in deterministic mode
+        if not deterministic:
+            pipeline_steps.append(wds.shuffle(buffer_size))
+        
+        self.datapipeline = wds.DataPipeline(*pipeline_steps)
 
     def __iter__(self) -> Iterator[SceneObservation]:
         return iter(self.datapipeline)

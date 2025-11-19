@@ -140,9 +140,8 @@ def train_megapose(cfg: TrainingConfig) -> None:
                 load_depth=cfg.input_depth,
             )
             if isinstance(ds, WebSceneDataset):
-                assert not deterministic
                 iterator: IterableSceneDataset = IterableWebSceneDataset(
-                    ds, buffer_size=cfg.sample_buffer_size
+                    ds, buffer_size=cfg.sample_buffer_size, deterministic=deterministic
                 )
             else:
                 assert isinstance(ds, SceneDataset)
@@ -219,7 +218,19 @@ def train_megapose(cfg: TrainingConfig) -> None:
     if cfg.run_id_pretrain is not None:
         pretrain_path = EXP_DIR / cfg.run_id_pretrain / "checkpoint.pth.tar"
         pretrain_ckpt = torch.load(pretrain_path)["state_dict"]
-        model.load_state_dict(pretrain_ckpt)
+        
+        # Apply compatibility transformations for older model formats
+        from megapose.utils.models_compat import change_keys_of_older_models
+        pretrain_ckpt = change_keys_of_older_models(pretrain_ckpt)
+        
+        # Load with strict=False to handle any remaining mismatches
+        missing_keys, unexpected_keys = model.load_state_dict(pretrain_ckpt, strict=False)
+        
+        if missing_keys:
+            logger.warning(f"Missing {len(missing_keys)} keys in checkpoint (will use random init): {missing_keys[:5]}{'...' if len(missing_keys) > 5 else ''}")
+        if unexpected_keys:
+            logger.warning(f"Unexpected {len(unexpected_keys)} keys in checkpoint: {unexpected_keys[:5]}{'...' if len(unexpected_keys) > 5 else ''}")
+        
         logger.info(f"Using pretrained model from {pretrain_path}.")
 
     if cfg.resume_run_id:
@@ -362,18 +373,90 @@ def train_megapose(cfg: TrainingConfig) -> None:
             pbar = tqdm(range(n_batch), ncols=120)
             for n in pbar:
                 data = next(iter_val)
+                debug_dict: Dict[str, Any] = dict()
                 loss = forward_loss_fn(
                     data=data,
                     meters=meters_val,
                     train=False,
+                    debug_dict=debug_dict,
                 )
                 meters_val["loss_total"].add(loss.item())
+
+        @torch.no_grad()
+        def make_visualization() -> Dict[str, Any]:
+            """Create visualization bokeh documents from validation data."""
+            assert ds_iter_val is not None
+            model.eval()
+            iter_val = iter(ds_iter_val)
+            # Only process one batch for visualization
+            data = next(iter_val)
+            debug_dict: Dict[str, Any] = dict()
+            # Use defaultdict for meters since forward_loss_fn expects AverageValueMeter objects
+            # The bokeh doc will be stored directly as a string, overriding the AverageValueMeter
+            meters_vis: Dict[str, Any] = defaultdict(lambda: AverageValueMeter())
+            
+            try:
+                loss = forward_loss_fn(
+                    data=data,
+                    meters=meters_vis,
+                    train=False,
+                    debug_dict=debug_dict,
+                    make_visualization=True,
+                )
+                
+                bokeh_docs = {}
+                # Check if bokeh_doc_hypotheses was stored
+                # doc.to_json() returns a dict, not a string
+                bokeh_doc_data = meters_vis.get("bokeh_doc_hypotheses")
+                if bokeh_doc_data is not None:
+                    # doc.to_json() returns a dict, and Document.from_json() accepts both dict and JSON string
+                    # We'll pass it as-is since from_json handles dicts
+                    if isinstance(bokeh_doc_data, dict):
+                        bokeh_docs["hypotheses"] = bokeh_doc_data
+                        logger.info(f"Created visualization bokeh document (dict with {len(bokeh_doc_data)} keys)")
+                    elif isinstance(bokeh_doc_data, str) and len(bokeh_doc_data) > 0:
+                        # Handle string case for backwards compatibility
+                        bokeh_docs["hypotheses"] = bokeh_doc_data
+                        logger.info(f"Created visualization bokeh document (string, length: {len(bokeh_doc_data)})")
+                    else:
+                        logger.warning(f"bokeh_doc_hypotheses found but is not a valid dict or string: {type(bokeh_doc_data)}")
+                else:
+                    logger.warning("bokeh_doc_hypotheses not found in meters_vis after forward pass")
+                    logger.debug(f"Available keys in meters_vis: {list(meters_vis.keys())}")
+                
+                return bokeh_docs
+            except Exception as e:
+                logger.error(f"Error creating visualization: {e}", exc_info=True)
+                return {}
 
         train()
 
         do_eval = epoch % cfg.val_epoch_interval == 0 or epoch == 1
         if do_eval and ds_iter_val is not None:
             validation()
+
+        bokeh_docs = None
+        do_vis = (
+            cfg.do_visualization
+            and (epoch % cfg.vis_epoch_interval == 0 or epoch == 1)
+            and ds_iter_val is not None
+        )
+        if do_vis and get_rank() == 0:
+            logger.info(f"Creating visualization for epoch {epoch}")
+            bokeh_docs = make_visualization()
+            # Only pass bokeh_docs if it's non-empty
+            if not bokeh_docs:
+                logger.warning(f"Visualization was requested but no bokeh documents were created for epoch {epoch}")
+                bokeh_docs = None
+            else:
+                logger.info(f"Successfully created {len(bokeh_docs)} bokeh document(s) for epoch {epoch}")
+        elif get_rank() == 0:
+            if not cfg.do_visualization:
+                logger.debug(f"Visualization disabled (do_visualization=False)")
+            elif epoch % cfg.vis_epoch_interval != 0 and epoch != 1:
+                logger.debug(f"Skipping visualization (epoch {epoch} not divisible by vis_epoch_interval {cfg.vis_epoch_interval})")
+            elif ds_iter_val is None:
+                logger.debug(f"Skipping visualization (no validation dataset)")
 
         log_dict = dict()
         log_dict.update(
@@ -406,6 +489,7 @@ def train_megapose(cfg: TrainingConfig) -> None:
                 model,
                 epoch,
                 log_dict=log_dict,
+                bokeh_docs=bokeh_docs,
             )
 
         dist.barrier()

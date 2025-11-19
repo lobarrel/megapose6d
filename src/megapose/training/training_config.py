@@ -65,8 +65,8 @@ class TrainingConfig(omegaconf.dictconfig.DictConfig):
     resample_n_points: Optional[int] = None
 
     # Data augmentation
-    rgb_augmentation: bool = True
-    background_augmentation: bool = True
+    rgb_augmentation: bool = False
+    background_augmentation: bool = False
     depth_augmentation: bool = False
     depth_augmentation_level: int = 2
     min_area: Optional[float] = None
@@ -79,9 +79,9 @@ class TrainingConfig(omegaconf.dictconfig.DictConfig):
     run_comment: str = ""
     run_postfix: str = str(np.random.randint(int(1e6)))
     batch_size: int = 16
-    epoch_size: int = 8000
-    val_size: int = 1280
-    n_epochs: int = 700
+    epoch_size: int = 7200
+    val_size: int = 800
+    n_epochs: int = 250
     save_epoch_interval: int = 100
     n_dataloader_workers: int = 8
     n_rendering_workers: int = 8
@@ -129,8 +129,8 @@ class TrainingConfig(omegaconf.dictconfig.DictConfig):
     loss_alpha_renderings_confidence: float = 0.0
 
     # Visualization
-    do_visualization: bool = True
-    vis_epoch_interval: int = 1
+    do_visualization: bool = False
+    vis_epoch_interval: int = 10
     vis_batch_size: int = 64
     vis_save_only_last: bool = False
 

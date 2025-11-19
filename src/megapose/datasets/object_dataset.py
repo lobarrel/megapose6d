@@ -176,4 +176,11 @@ def append_dataset_name_to_object_labels(
 
 def concat_object_datasets(datasets: List[RigidObjectDataset]) -> RigidObjectDataset:
     objects = list(itertools.chain.from_iterable([ds.list_objects for ds in datasets]))
-    return RigidObjectDataset(objects)
+    # Deduplicate objects by label, keeping the first occurrence
+    seen_labels = set()
+    unique_objects = []
+    for obj in objects:
+        if obj.label not in seen_labels:
+            seen_labels.add(obj.label)
+            unique_objects.append(obj)
+    return RigidObjectDataset(unique_objects)

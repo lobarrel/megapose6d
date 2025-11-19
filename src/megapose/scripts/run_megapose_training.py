@@ -121,15 +121,21 @@ def train_on_space_dataset(cfg: TrainingConfig) -> TrainingConfig:
     cfg.input_resize = (640, 480)  # Adjust as needed
     cfg.train_datasets.append(
         DatasetConfig(
-            ds_name="webdataset.space_dataset",  # Points to your webdataset folder
-            mesh_obj_ds_name="esa_meshes",  # Your mesh dataset name
-            renderer_obj_ds_name="esa_meshes",  # Renderer-compatible meshes
+            ds_name="webdataset.space_dataset_train",  # Points to your webdataset folder
+            mesh_obj_ds_name="esa_meshes_train",  # Your mesh dataset name
+            renderer_obj_ds_name="esa_meshes_train",  # Renderer-compatible meshes
+        )
+    )
+    cfg.val_datasets.append(
+        DatasetConfig(
+            ds_name="webdataset.space_dataset_val",  # Points to your webdataset folder
+            mesh_obj_ds_name="esa_meshes_train",  # Your mesh dataset name
+            renderer_obj_ds_name="esa_meshes_train",  # Renderer-compatible meshes
         )
     )
     cfg.n_symmetries_batch = 1
-    cfg.rgb_augmentation = False
-    cfg.background_augmentation = False
-    cfg.depth_augmentation = False
+    #cfg.run_id_pretrain = "coarse-rgb-906902141"
+    cfg.resume_run_id = "coarse-space-dataset--156749"  # Replace with actual run ID if resuming
     return cfg
 
 
@@ -279,7 +285,11 @@ def update_cfg_with_config_id(cfg: TrainingConfig, config_id: str) -> TrainingCo
         cfg = train_on_gso_and_shapenet(cfg)
 
     elif config_id == "refiner-space-dataset":
-        cfg = make_refiner_cfg(cfg)  # or make_coarse_cfg(cfg)
+        cfg = make_refiner_cfg(cfg)
+        cfg = train_on_space_dataset(cfg)
+    
+    elif config_id == "coarse-space-dataset":
+        cfg = make_coarse_cfg(cfg)
         cfg = train_on_space_dataset(cfg)
 
     else:

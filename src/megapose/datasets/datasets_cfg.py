@@ -329,8 +329,8 @@ def make_object_dataset(ds_name: str) -> RigidObjectDataset:
             )
             ds = ds.filter_objects(keep_labels)
 
-    elif ds_name == "esa_meshes":
-        ds_dir = LOCAL_DATA_DIR / "esa_meshes"
+    elif ds_name == "esa_meshes_train":
+        ds_dir = LOCAL_DATA_DIR / "esa_meshes_train"
         objects = []
         for obj_dir in ds_dir.iterdir():
             if not obj_dir.is_dir():
@@ -345,6 +345,14 @@ def make_object_dataset(ds_name: str) -> RigidObjectDataset:
             objects.append(RigidObject(label=obj_dir.name, mesh_path=mesh_path, mesh_units="m"))
         ds = RigidObjectDataset(objects)
 
+    elif ds_name == "esa_meshes_test":
+        ds_dir = LOCAL_DATA_DIR / "esa_meshes_test"
+        objects = []
+        for obj_dir in ds_dir.iterdir():
+            if not obj_dir.is_dir():
+                continue
+            objects.append(RigidObject(label=obj_dir.name, mesh_path=obj_dir.glob("*.obj")[0], mesh_units="m"))
+        ds = RigidObjectDataset(objects)
     else:
         raise ValueError(ds_name)
     return ds
@@ -416,6 +424,8 @@ def get_obj_ds_info(ds_name: str) -> Tuple[Optional[str], str]:
         obj_ds_name = "tudl.panda3d"
     elif ds_name == "custom":
         obj_ds_name = "custom.panda3d"
+    elif ds_name == "webdataset.space_dataset_test":
+        obj_ds_name = "esa_meshes_test"
     elif "modelnet." in ds_name:
         category = ds_name.split(".")[1]
         obj_ds_name = f"modelnet.{category}.test.rescaled"

@@ -48,6 +48,7 @@ from megapose.evaluation.eval_config import (
     FullEvalConfig,
     HardwareConfig,
 )
+from megapose.inference.types import InferenceConfig
 from megapose.evaluation.evaluation import generate_save_key, run_eval
 from megapose.utils.distributed import get_rank, get_world_size, init_distributed_mode
 from megapose.utils.logging import get_logger, set_logging_level
@@ -198,30 +199,53 @@ def update_cfg_debug(cfg: EvalConfig) -> FullEvalConfig:
 
 
 if __name__ == "__main__":
-    print("Running eval")
-    set_logging_level("debug")
 
-    cli_cfg = OmegaConf.from_cli()
-    logger.info(f"CLI config: \n {OmegaConf.to_yaml(cli_cfg)}")
-
-    cfg: FullEvalConfig = OmegaConf.structured(FullEvalConfig)
-    cfg.hardware = HardwareConfig(
-        n_cpus=int(os.environ.get("N_CPUS", 10)),
-        n_gpus=int(os.environ.get("WORLD_SIZE", 1)),
+    cfg = EvalConfig(
+        detector_run_id=None,
+        coarse_run_id="coarse-rgb-906902141",
+        refiner_run_id="refiner-rgb-653307694",
+        save_dir=RESULTS_DIR / "space_dataset_test_eval",
+        ds_name="webdataset.space_dataset_test",
+        result_id="space_dataset_test_eval",
+        inference=InferenceConfig(
+            detection_type="gt",
+            coarse_estimation_type="SO3_grid",
+            n_refiner_iterations=5,
+        ),
+        hardware=HardwareConfig(
+            n_cpus=int(os.environ.get("N_CPUS", 10)),
+            n_gpus=int(os.environ.get("WORLD_SIZE", 1)),
+        ),
+        n_frames=10,
     )
 
-    cfg = OmegaConf.merge(cfg, cli_cfg)
+    results = run_eval(cfg)
+    print(results)
 
-    assert cfg.coarse_run_id is not None
-    assert cfg.refiner_run_id is not None
-    assert cfg.result_id is not None
+    # print("Running eval")
+    # set_logging_level("debug")
 
-    if cfg.ds_names == "BOP_TEST_DATASETS":
-        cfg.ds_names = BOP_TEST_DATASETS
+    # cli_cfg = OmegaConf.from_cli()
+    # logger.info(f"CLI config: \n {OmegaConf.to_yaml(cli_cfg)}")
 
-    cfg.save_dir = RESULTS_DIR / cfg.result_id
+    # cfg: FullEvalConfig = OmegaConf.structured(FullEvalConfig)
+    # cfg.hardware = HardwareConfig(
+    #     n_cpus=int(os.environ.get("N_CPUS", 10)),
+    #     n_gpus=int(os.environ.get("WORLD_SIZE", 1)),
+    # )
 
-    if cfg.debug:
-        cfg = update_cfg_debug(cfg)
+    # cfg = OmegaConf.merge(cfg, cli_cfg)
 
-    run_full_eval(cfg)
+    # assert cfg.coarse_run_id is not None
+    # assert cfg.refiner_run_id is not None
+    # assert cfg.result_id is not None
+
+    # if cfg.ds_names == "BOP_TEST_DATASETS":
+    #     cfg.ds_names = BOP_TEST_DATASETS
+
+    # cfg.save_dir = RESULTS_DIR / cfg.result_id
+
+    # if cfg.debug:
+    #     cfg = update_cfg_debug(cfg)
+
+    # run_full_eval(cfg)

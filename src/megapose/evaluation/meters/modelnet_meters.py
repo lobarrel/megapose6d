@@ -28,8 +28,7 @@ from megapose.lib3d.transform_ops import transform_pts
 
 # Local Folder
 from .base import Meter
-from .lf_utils import angular_distance
-from .utils import one_to_one_matching
+from .utils import one_to_one_matching, angular_distance
 
 
 class ModelNetErrorMeter(Meter):

@@ -256,9 +256,11 @@ class SceneObservation:
             rgb = torch.as_tensor(data.rgb).permute(2, 0, 1).to(torch.uint8)
             rgb_images.append(rgb)
             if data.depth is not None:
-                depth = np.expand_dims(data.depth, axis=0)
+                depth = np.expand_dims(data.depth, axis=0)  # [1,H,W]
             else:
-                depth = np.array([])
+                # Create a placeholder with the same spatial dimensions as RGB
+                H, W = data.rgb.shape[:2]
+                depth = np.zeros((1, H, W), dtype=np.float32)
 
             depth_images.append(depth)
 

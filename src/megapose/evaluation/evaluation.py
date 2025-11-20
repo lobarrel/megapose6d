@@ -26,7 +26,7 @@ from omegaconf import OmegaConf
 # MegaPose
 import megapose
 import megapose.datasets.datasets_cfg
-import megapose.evaluation.eval_runner
+import megapose.evaluation.evaluation_runner as eval_runner
 import megapose.inference.utils
 from megapose.datasets.datasets_cfg import make_object_dataset
 from megapose.evaluation.eval_config import EvalConfig
@@ -95,7 +95,7 @@ def run_eval(
     logger.info(f"Running eval on ds_name={cfg.ds_name} with setting={save_key}")
 
     # Load the dataset
-    ds_kwargs = dict(load_depth=True)
+    ds_kwargs = dict(load_depth=cfg.load_depth)
     scene_ds = megapose.datasets.datasets_cfg.make_scene_dataset(cfg.ds_name, **ds_kwargs)
     urdf_ds_name, obj_ds_name = megapose.datasets.datasets_cfg.get_obj_ds_info(cfg.ds_name)
 
@@ -112,18 +112,28 @@ def run_eval(
     else:
         raise ValueError(f"Unknown detection_type={cfg.inference.detection_type}")
 
-    # Load the coarse and mrefiner models
+    # Load the coarse and refiner models
     # Needed to deal with the fact that str and Optional[str] are incompatible types.
     # See https://stackoverflow.com/a/53287330
     assert cfg.coarse_run_id is not None
     assert cfg.refiner_run_id is not None
+    
+    # Create object dataset from the dataset name
+    object_dataset = megapose.datasets.datasets_cfg.make_object_dataset(obj_ds_name)
+    
+    # Configure renderer kwargs
+    renderer_kwargs = {
+        "n_workers": cfg.n_rendering_workers,
+        "preload_cache": False,
+        "split_objects": True,
+    }
+    
     coarse_model, refiner_model, mesh_db = megapose.inference.utils.load_pose_models(
         coarse_run_id=cfg.coarse_run_id,
         refiner_run_id=cfg.refiner_run_id,
-        n_workers=cfg.n_rendering_workers,
-        obj_ds_name=obj_ds_name,
-        urdf_ds_name=urdf_ds_name,
+        object_dataset=object_dataset,
         force_panda3d_renderer=True,
+        renderer_kwargs=renderer_kwargs,
     )
 
     renderer = refiner_model.renderer
@@ -195,14 +205,21 @@ def run_eval(
                 logger.info(f"Skipped: {preds_k} (n={len(all_preds)})")
 
     # Gather predictions from different processes
-    logger.info("Waiting on barrier.")
-    torch.distributed.barrier()
-    logger.info("Gathering predictions from all processes.")
+    if torch.distributed.is_initialized():
+        logger.info("Waiting on barrier.")
+        torch.distributed.barrier()
+        logger.info("Gathering predictions from all processes.")
+    else:
+        logger.info("Gathering predictions (non-distributed mode).")
+    
     for k, v in all_preds.items():
         all_preds[k] = v.gather_distributed(tmp_dir=get_tmp_dir()).cpu()
 
-    torch.distributed.barrier()
-    logger.info("Finished gathering predictions from all processes.")
+    if torch.distributed.is_initialized():
+        torch.distributed.barrier()
+        logger.info("Finished gathering predictions from all processes.")
+    else:
+        logger.info("Finished gathering predictions.")
 
     # Save results to disk
     if get_rank() == 0:
@@ -218,7 +235,15 @@ def run_eval(
         torch.save(results.get("dfs"), save_dir / "error_dfs.pth.tar")
         torch.save(results.get("metrics"), save_dir / "metrics.pth.tar")
         (save_dir / "summary.txt").write_text(results.get("summary_txt", ""))
-        (save_dir / "config.yaml").write_text(OmegaConf.to_yaml(cfg))
+        # Convert config to OmegaConf if needed, handling None values properly
+        try:
+            cfg_omega = OmegaConf.structured(cfg) if not isinstance(cfg, OmegaConf) else cfg
+            (save_dir / "config.yaml").write_text(OmegaConf.to_yaml(cfg_omega))
+        except Exception as e:
+            logger.warning(f"Could not save config as YAML: {e}. Saving as dict instead.")
+            import yaml
+            cfg_dict = OmegaConf.to_container(cfg, resolve=True) if isinstance(cfg, OmegaConf) else cfg.__dict__
+            (save_dir / "config.yaml").write_text(yaml.dump(cfg_dict, default_flow_style=False))
         logger.info(f"Saved predictions+metrics in {save_dir}")
 
         return {

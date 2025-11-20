@@ -43,6 +43,7 @@ from megapose.datasets.scene_dataset import (
     SceneDataset,
     SceneObservation,
 )
+from megapose.utils.logging import get_logger
 from megapose.utils.webdataset import tarfile_to_samples
 
 
@@ -128,6 +129,74 @@ def write_scene_ds_as_wds(
     return
 
 
+def generate_frame_index_from_tar_files(wds_dir: Path) -> pd.DataFrame:
+    """
+    Generate frame_index by scanning tar files in the webdataset directory.
+    
+    This function scans all .tar files and extracts scene_id, view_id, key, and shard_fname
+    from each sample's infos.json file.
+    
+    Args:
+        wds_dir: Path to the webdataset directory
+        
+    Returns:
+        DataFrame with columns: scene_id, view_id, key, shard_fname
+    """
+    logger = get_logger(__name__)
+    logger.info(f"Generating frame_index from tar files in {wds_dir}")
+    
+    frame_data = []
+    tar_files = sorted([f for f in wds_dir.iterdir() if f.suffix == ".tar"])
+    
+    for tar_file in tqdm(tar_files, desc="Scanning tar files"):
+        try:
+            with tarfile.open(tar_file) as tar:
+                # Get all member names
+                members = tar.getnames()
+                # Extract unique keys by looking for .infos.json files
+                # Member names are like "key.rgb.png", "key.infos.json", etc.
+                keys = set()
+                for member_name in members:
+                    if member_name.endswith(".infos.json"):
+                        # Extract key: everything before ".infos.json"
+                        key = member_name[:-len(".infos.json")]
+                        keys.add(key)
+                
+                # For each key, extract scene_id and view_id from infos.json
+                for key in keys:
+                    try:
+                        infos_file = tar.extractfile(f"{key}.infos.json")
+                        if infos_file is not None:
+                            infos_data = json.loads(infos_file.read())
+                            scene_id = infos_data.get("scene_id", 0)
+                            view_id = infos_data.get("view_id", 0)
+                            frame_data.append({
+                                "scene_id": scene_id,
+                                "view_id": view_id,
+                                "key": key,
+                                "shard_fname": tar_file.name,
+                            })
+                    except (KeyError, json.JSONDecodeError, tarfile.TarError) as e:
+                        logger.warning(f"Could not extract infos for key {key} in {tar_file.name}: {e}")
+                        continue
+        except Exception as e:
+            logger.warning(f"Error processing {tar_file.name}: {e}")
+            continue
+    
+    if len(frame_data) == 0:
+        raise ValueError(f"No valid samples found in tar files in {wds_dir}")
+    
+    frame_index = pd.DataFrame(frame_data)
+    logger.info(f"Generated frame_index with {len(frame_index)} samples")
+    
+    # Save the generated frame_index
+    frame_index_path = wds_dir / "frame_index.feather"
+    frame_index.to_feather(frame_index_path)
+    logger.info(f"Saved frame_index to {frame_index_path}")
+    
+    return frame_index
+
+
 def load_scene_ds_obs(
     sample: Dict[str, Union[bytes, str]],
     depth_scale: float = 1000.0,
@@ -191,7 +260,24 @@ class WebSceneDataset(SceneDataset):
 
         frame_index = None
         if load_frame_index:
-            frame_index = pd.read_feather((wds_dir / "frame_index.feather"))
+            frame_index_path = wds_dir / "frame_index.feather"
+            if frame_index_path.exists():
+                frame_index = pd.read_feather(frame_index_path)
+            else:
+                # Try to generate frame_index from tar files
+                logger = get_logger(__name__)
+                logger.warning(
+                    f"frame_index.feather not found in {wds_dir}. "
+                    "Attempting to generate it from tar files..."
+                )
+                try:
+                    frame_index = generate_frame_index_from_tar_files(wds_dir)
+                except Exception as e:
+                    raise FileNotFoundError(
+                        f"Could not load or generate frame_index for webdataset at {wds_dir}. "
+                        f"Please ensure frame_index.feather exists or tar files are accessible. "
+                        f"Error: {e}"
+                    ) from e
 
         super().__init__(
             frame_index=frame_index, load_depth=load_depth, load_segmentation=load_segmentation
@@ -215,16 +301,28 @@ class WebSceneDataset(SceneDataset):
             "object_datas.json",
             "camera_data.json",
         ]
-        # Conditionally require depth/segmentation files
-        if self.load_segmentation:
-            required_keys.append("segmentation.png")
-        if self.load_depth:
-            required_keys.append("depth.png")
 
+        # Extract required keys (must exist)
         for k in required_keys:
             tar_file = tar.extractfile(f"{key}.{k}")
-            assert tar_file is not None
+            assert tar_file is not None, f"Required file {key}.{k} not found in tar"
             sample[k] = tar_file.read()
+        
+        # Extract optional keys (may not exist)
+        optional_keys: List[str] = []
+        if self.load_segmentation:
+            optional_keys.append("segmentation.png")
+        if self.load_depth:
+            optional_keys.append("depth.png")
+        
+        for k in optional_keys:
+            try:
+                tar_file = tar.extractfile(f"{key}.{k}")
+                if tar_file is not None:
+                    sample[k] = tar_file.read()
+            except KeyError:
+                # File doesn't exist in tar, which is okay for optional files
+                pass
 
         obs = load_scene_ds_obs(sample, load_depth=self.load_depth)
         tar.close()

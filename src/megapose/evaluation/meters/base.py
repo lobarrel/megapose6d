@@ -49,7 +49,7 @@ class Meter:
             tmp_file = tmp_file_template.format(rank=rank)
             torch.save(self.datas, tmp_file)
 
-        if world_size > 1:
+        if world_size > 1 and torch.distributed.is_initialized():
             torch.distributed.barrier()
 
         if rank == 0 and world_size > 1:
@@ -62,6 +62,6 @@ class Meter:
                 Path(tmp_file).unlink()
             self.datas = all_datas
 
-        if world_size > 1:
+        if world_size > 1 and torch.distributed.is_initialized():
             torch.distributed.barrier()
         return

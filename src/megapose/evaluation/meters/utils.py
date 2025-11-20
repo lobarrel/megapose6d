@@ -20,6 +20,7 @@ limitations under the License.
 from collections import OrderedDict
 
 # Third Party
+import torch
 import numpy as np
 import pandas as pd
 
@@ -173,3 +174,37 @@ def compute_auc_posecnn(errors):
     ids = np.where(mrec[1:] != mrec[:-1])[0] + 1
     ap = ((mrec[ids] - mrec[ids - 1]) * mpre[ids]).sum() * 10
     return ap
+
+
+def angular_distance(quat1: torch.Tensor, quat2: torch.Tensor) -> torch.Tensor:
+    """
+    Compute the angular distance between two quaternions in radians.
+    
+    The angular distance is the angle of rotation needed to align quat1 with quat2.
+    This is computed as: 2 * arccos(|dot(q1, q2)|)
+    
+    Args:
+        quat1: First quaternion tensor, shape [..., 4] (xyzw format)
+        quat2: Second quaternion tensor, shape [..., 4] (xyzw format)
+    
+    Returns:
+        Angular distance in radians, shape [...]
+    """
+    # Normalize quaternions
+    quat1 = quat1 / torch.norm(quat1, p=2, dim=-1, keepdim=True)
+    quat2 = quat2 / torch.norm(quat2, p=2, dim=-1, keepdim=True)
+    
+    # Compute dot product (quaternions are in xyzw format)
+    dot_product = torch.sum(quat1 * quat2, dim=-1)
+    
+    # Take absolute value to handle double cover (q and -q represent same rotation)
+    dot_product = torch.abs(dot_product)
+    
+    # Clamp to [-1, 1] to avoid numerical issues with arccos
+    dot_product = torch.clamp(dot_product, -1.0, 1.0)
+    
+    # Compute angular distance: 2 * arccos(|dot|)
+    angular_dist = 2.0 * torch.acos(dot_product)
+    
+    return angular_dist
+

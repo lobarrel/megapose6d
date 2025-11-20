@@ -52,7 +52,7 @@ class EvalConfig:
     """
 
     # Network
-    detector_run_id: str = "bop_pbr"
+    detector_run_id: Optional[str] = "bop_pbr"
     coarse_run_id: Optional[str] = None
     refiner_run_id: Optional[str] = None
 
@@ -73,6 +73,7 @@ class EvalConfig:
     bsz_objects: int = 16
     skip_inference: bool = False
     skip_evaluation: bool = True
+    load_depth: bool = False
 
     # Infos
     global_batch_size: Optional[int] = None

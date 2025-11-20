@@ -184,7 +184,8 @@ def make_scene_dataset(
     elif ds_name.startswith("webdataset."):
         ds_name = ds_name[len("webdataset.") :]
         # Do not require segmentation files for custom WebDatasets
-        ds = WebSceneDataset(WDS_DS_DIR / ds_name, load_segmentation=False)
+        # Load frame_index for evaluation (required for map-style dataset access)
+        ds = WebSceneDataset(WDS_DS_DIR / ds_name, load_segmentation=False, load_frame_index=True)
 
     else:
         raise ValueError(ds_name)
@@ -351,7 +352,14 @@ def make_object_dataset(ds_name: str) -> RigidObjectDataset:
         for obj_dir in ds_dir.iterdir():
             if not obj_dir.is_dir():
                 continue
-            objects.append(RigidObject(label=obj_dir.name, mesh_path=obj_dir.glob("*.obj")[0], mesh_units="m"))
+            # find a mesh file
+            mesh_path = None
+            for fn in obj_dir.iterdir():
+                if fn.suffix.lower() in {".obj", ".ply", ".bam"}:
+                    mesh_path = fn
+                    break
+            assert mesh_path is not None, f"No mesh found for {obj_dir}"
+            objects.append(RigidObject(label=obj_dir.name, mesh_path=mesh_path, mesh_units="m"))
         ds = RigidObjectDataset(objects)
     else:
         raise ValueError(ds_name)

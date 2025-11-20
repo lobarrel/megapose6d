@@ -170,7 +170,7 @@ class PandasTensorCollection(TensorCollection):
             tmp_file = tmp_file_template.format(rank=rank)
             torch.save(self, tmp_file)
 
-        if world_size > 1:
+        if world_size > 1 and torch.distributed.is_initialized():
             torch.distributed.barrier()
 
         datas = [self]
@@ -181,7 +181,7 @@ class PandasTensorCollection(TensorCollection):
                 datas.append(data)
                 Path(tmp_file).unlink()
 
-        if world_size > 1:
+        if world_size > 1 and torch.distributed.is_initialized():
             torch.distributed.barrier()
         return concatenate(datas)
 

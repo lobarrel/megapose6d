@@ -220,10 +220,31 @@ class ObservationTensor:
         B, _, H, W = rgb.shape
 
         # [C,H,W]
-        if depth is not None:
-
-            if depth.ndim == 3:
-                depth.unsqueeze(1)
+        if depth is not None and depth.numel() > 0:
+            # Ensure depth has correct shape [B,1,H,W]
+            if depth.ndim == 2:
+                # [H,W] -> [B,1,H,W]
+                depth = depth.unsqueeze(0).unsqueeze(0).expand(B, -1, -1, -1)
+            elif depth.ndim == 3:
+                # [B,H,W] or [1,H,W] -> [B,1,H,W]
+                if depth.shape[0] == 1:
+                    depth = depth.unsqueeze(1).expand(B, -1, -1, -1)
+                else:
+                    depth = depth.unsqueeze(1)
+            elif depth.ndim == 4:
+                # Already [B,1,H,W] or [B,C,H,W]
+                if depth.shape[1] != 1:
+                    # Take first channel if multiple channels
+                    depth = depth[:, 0:1, :, :]
+            else:
+                raise ValueError(f"Unexpected depth shape: {depth.shape}")
+            
+            # Ensure depth matches RGB spatial dimensions
+            if depth.shape[2] != H or depth.shape[3] != W:
+                # Resize depth to match RGB (simple nearest neighbor)
+                depth = torch.nn.functional.interpolate(
+                    depth, size=(H, W), mode='nearest'
+                )
 
             # Now depth is [B,1,H,W]
             img_tensor = torch.cat((rgb, depth), dim=1)

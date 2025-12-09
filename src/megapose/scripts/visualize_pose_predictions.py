@@ -12,11 +12,13 @@ import megapose.datasets.datasets_cfg
 
 # CONFIGURATION
 VISUALIZE = True
-VISUALIZE_COARSE = True
-RESULTS_PATH = Path("local_data/results/ft-ft-20/webdataset.space_dataset_test/gt+SO3_grid/results.pth.tar")
+VISUALIZE_COARSE = False
+VISUALIZE_GT = True
+NUM_OF_FRAMES = 20  # Number of frames to visualize (None to visualize all)
+RESULTS_PATH = Path("local_data/results/pre-ft-2000/webdataset.space_dataset_test/gt+SO3_grid/results.pth.tar")
 DATASET_NAME = "webdataset.space_dataset_test"
 OBJ_DS_NAME = "esa_meshes_test"
-OUTPUT_DIR = RESULTS_PATH.parent / "pose_visualizations_coarse"
+OUTPUT_DIR = RESULTS_PATH.parent / "pose_visualizations_gt"
 
 
 def draw_axes_on_image(image, M_ext, K, axis_length=5, axis_colors=None):
@@ -245,8 +247,14 @@ def visualize_predictions(final_predictions, dataset_name, obj_ds_name, output_d
     output_dir.mkdir(exist_ok=True, parents=True)
     print(f"Saving images to: {output_dir}")
     
+    # Determine how many frames to process
+    num_frames_to_process = len(final_predictions)
+    if NUM_OF_FRAMES is not None:
+        num_frames_to_process = min(NUM_OF_FRAMES, len(final_predictions))
+        print(f"Processing first {num_frames_to_process} frames (NUM_OF_FRAMES={NUM_OF_FRAMES})")
+    
     # Process each prediction
-    for idx in range(len(final_predictions)):
+    for idx in range(num_frames_to_process):
         row = final_predictions.infos.iloc[idx]
         pose = final_predictions.poses[idx]  # 4x4 transformation matrix (refined pose)
         scene_id = row["scene_id"]
@@ -255,7 +263,7 @@ def visualize_predictions(final_predictions, dataset_name, obj_ds_name, output_d
         instance_id = row.get("instance_id", 0)
         pose_score = row.get("pose_score", row.get("score", 0.0))
 
-        print(f"\n[{idx+1}/{len(final_predictions)}] Scene {scene_id}, View {view_id}, Object {label}, Instance {instance_id}")
+        print(f"\n[{idx+1}/{num_frames_to_process}] Scene {scene_id}, View {view_id}, Object {label}, Instance {instance_id}")
         print(f"  Score (refined): {pose_score:.4f}")
         
         # Load the corresponding image and camera data
@@ -295,6 +303,44 @@ def visualize_predictions(final_predictions, dataset_name, obj_ds_name, output_d
 
             # Start with original RGB image
             rgb_with_vis = rgb.copy()
+
+            # Optionally draw ground truth pose if available
+            gt_pose_np = None
+            if VISUALIZE_GT and obs.object_datas is not None:
+                # Find the matching GT object by label (and optionally instance_id)
+                for obj_data in obs.object_datas:
+                    if obj_data.label == label:
+                        # Convert TWO (object to world) to TCO (object to camera)
+                        # TCO = inv(TWC) @ TWO
+                        TWC = np.array(obs.camera_data.TWC.matrix, dtype=np.float64)
+                        TWO = np.array(obj_data.TWO.matrix, dtype=np.float64)
+                        TCW = np.linalg.inv(TWC)
+                        TCO_gt = TCW @ TWO
+                        gt_pose_np = TCO_gt
+                        break
+
+            if VISUALIZE_GT and gt_pose_np is not None:
+                try:
+                    # GT pose axes in purple/pink colors
+                    gt_axis_colors = {
+                        "x": (255, 0, 255),   # magenta
+                        "y": (255, 192, 203), # pink
+                        "z": (128, 0, 128),   # purple
+                    }
+                    rgb_with_vis = draw_axes_on_image(
+                        rgb_with_vis, gt_pose_np, K, axis_length=5, axis_colors=gt_axis_colors
+                    )
+                    
+                    # GT pose bounding box in cyan
+                    mesh_vertices = get_mesh_vertices(label)
+                    if mesh_vertices is not None:
+                        rgb_with_vis = draw_3d_bbox_on_image(
+                            rgb_with_vis, gt_pose_np, K, mesh_vertices, bbox_color=(182, 182, 182)
+                        )  # cyan bbox
+                    else:
+                        print(f"  Warning: Could not load mesh for {label}, skipping GT bbox")
+                except Exception as e:
+                    print(f"  Error drawing GT pose: {e}")
 
             # Optionally draw coarse (initial) pose hypothesis if available
             coarse_pose_np = None

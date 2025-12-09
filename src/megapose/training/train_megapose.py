@@ -373,13 +373,26 @@ def train_megapose(cfg: TrainingConfig) -> None:
             pbar = tqdm(range(n_batch), ncols=120)
             for n in pbar:
                 data = next(iter_val)
-                debug_dict: Dict[str, Any] = dict()
-                loss = forward_loss_fn(
-                    data=data,
-                    meters=meters_val,
-                    train=False,
-                    debug_dict=debug_dict,
+                debug_dict: Dict[str, Any] = dict(
+                    epoch=epoch,
+                    save_dir=cfg.save_dir,
+                    batch_idx_offset=n * cfg.batch_size,
                 )
+                # Use AMP in validation to match training and avoid numerical issues
+                with torch.cuda.amp.autocast():
+                    loss = forward_loss_fn(
+                        data=data,
+                        meters=meters_val,
+                        train=False,
+                        debug_dict=debug_dict,
+                    )
+                # Skip non-finite losses to avoid contaminating meters
+                if not torch.isfinite(loss):
+                    logger.warning(
+                        f"Non-finite validation loss (value={loss.item()}) at "
+                        f"epoch={epoch}, iter={n}; skipping batch."
+                    )
+                    continue
                 meters_val["loss_total"].add(loss.item())
 
         @torch.no_grad()

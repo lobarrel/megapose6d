@@ -16,6 +16,7 @@ limitations under the License.
 
 
 # Standard Library
+from pathlib import Path
 from typing import Any, Dict
 
 # Third Party
@@ -24,6 +25,7 @@ import torch
 import torchnet
 from bokeh.io import curdoc
 from bokeh.layouts import gridplot
+from PIL import Image
 from torch import nn
 
 # MegaPose
@@ -41,7 +43,11 @@ from megapose.lib3d.transform_ops import add_noise, invert_transform_matrices
 from megapose.models.pose_rigid import PosePredictor
 from megapose.training.training_config import TrainingConfig
 from megapose.training.utils import cast, cast_images
+from megapose.utils.logging import get_logger
 from megapose.visualization.bokeh_plotter import BokehPlotter
+from megapose.visualization.utils import tensor_image_to_uint8
+
+logger = get_logger(__name__)
 
 
 def megapose_forward_loss(
@@ -212,6 +218,9 @@ def megapose_forward_loss(
         assert n_iterations == 1
         rendering_logits = torch.stack(list_rendering_logits).permute(1, 2, 0, 3)
         rendering_logits /= cfg.renderings_logits_temperature
+        # Clamp logits to prevent numerical instability (NaNs/Infs) in BCE loss
+        # Values beyond ~50 cause sigmoid saturation and can lead to NaN gradients
+        rendering_logits = torch.clamp(rendering_logits, min=-50.0, max=50.0)
         loss_renderings_confidence = bce_loss(
             rendering_logits.flatten(1, 3),
             torch.tensor(is_hypothesis_positive, dtype=torch.float, device=device),
@@ -222,6 +231,72 @@ def megapose_forward_loss(
     loss = loss_hypotheses.mean()
 
     meters["loss_total"].add(loss.item())
+
+    # Save rendering images and input crops during validation for coarse estimator
+    if (
+        not train
+        and cfg.save_renderings_during_val
+        and cfg.hypotheses_init_method == "coarse_classif_multiview_paper"
+    ):
+        # Get epoch and save_dir from debug_dict
+        epoch = debug_dict.get("epoch", None)
+        save_dir = debug_dict.get("save_dir", None)
+        batch_idx_offset = debug_dict.get("batch_idx_offset", 0)
+        
+        if epoch is not None and save_dir is not None:
+            save_dir = Path(save_dir)
+            renderings_dir = save_dir / "renderings" / f"epoch={epoch}"
+            input_crops_dir = save_dir / "input_crops" / f"epoch={epoch}"
+            renderings_dir.mkdir(parents=True, exist_ok=True)
+            input_crops_dir.mkdir(parents=True, exist_ok=True)
+            
+            n_views = cfg.n_rendered_views
+            last_iter_outputs = outputs[f"iteration={n_iterations}"]
+            
+            # Get and reshape renders
+            renders = last_iter_outputs.renders
+            renders = renders.view(
+                batch_size, n_hypotheses, n_views, renders.shape[1] // n_views, *renders.shape[-2:]
+            )
+            
+            # Get and reshape images_crop
+            images_crop = last_iter_outputs.images_crop
+            images_crop = images_crop.view(batch_size, n_hypotheses, *images_crop.shape[-3:])
+            
+            # Save renderings and input crops for each batch item, hypothesis, and view
+            n_saved_renderings = 0
+            n_saved_inputs = 0
+            for batch_idx in range(batch_size):
+                for hyp_idx in range(n_hypotheses):
+                    # Save input crop (same for all views, so save once per hypothesis)
+                    image_crop_ = images_crop[batch_idx, hyp_idx]
+                    # Extract RGB channels (first 3 channels)
+                    image_crop_rgb = image_crop_[:3]
+                    # Convert to uint8 numpy array
+                    image_crop_np = tensor_image_to_uint8(image_crop_rgb)
+                    # Convert to PIL Image and save
+                    image_crop_img = Image.fromarray(image_crop_np)
+                    input_crop_path = input_crops_dir / f"batch={batch_idx_offset + batch_idx}_hyp={hyp_idx}.png"
+                    image_crop_img.save(input_crop_path)
+                    n_saved_inputs += 1
+                    
+                    # Save renderings for each view
+                    for view_idx in range(n_views):
+                        render_ = renders[batch_idx, hyp_idx, view_idx]
+                        # Extract RGB channels (first 3 channels)
+                        render_rgb = render_[:3]
+                        # Convert to uint8 numpy array
+                        render_np = tensor_image_to_uint8(render_rgb)
+                        # Convert to PIL Image and save
+                        render_img = Image.fromarray(render_np)
+                        render_path = renderings_dir / f"batch={batch_idx_offset + batch_idx}_hyp={hyp_idx}_view={view_idx}.png"
+                        render_img.save(render_path)
+                        n_saved_renderings += 1
+            
+            if n_saved_renderings > 0:
+                logger.debug(f"Saved {n_saved_renderings} rendering images to {renderings_dir}")
+            if n_saved_inputs > 0:
+                logger.debug(f"Saved {n_saved_inputs} input crop images to {input_crops_dir}")
 
     if make_visualization:
 

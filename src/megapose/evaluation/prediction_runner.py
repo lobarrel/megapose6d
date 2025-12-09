@@ -19,6 +19,7 @@ limitations under the License.
 # Standard Library
 import time
 from collections import defaultdict
+from pathlib import Path
 from typing import Dict, Optional
 
 # Third Party
@@ -26,6 +27,7 @@ import numpy as np
 import torch
 from torch.utils.data import DataLoader
 from tqdm import tqdm
+import torchvision.utils as vutils
 
 # MegaPose
 import megapose
@@ -44,6 +46,11 @@ from megapose.utils.distributed import get_rank, get_tmp_dir, get_world_size
 from megapose.utils.logging import get_logger
 
 logger = get_logger(__name__)
+
+
+DEBUG_SAVE_COARSE = False
+DEBUG_COARSE_DIR = Path("local_data/debug/coarse_renders")
+DEBUG_MAX_FRAMES = 5
 
 
 class PredictionRunner:
@@ -74,6 +81,9 @@ class PredictionRunner:
         self.batch_size = batch_size
         self.load_depth = scene_ds.load_depth
         self.dataloader = dataloader
+
+        # Counter for how many frames of debug data we have saved so far
+        self._debug_saved_frames = 0
 
 
     def run_inference_pipeline(
@@ -121,8 +131,20 @@ class PredictionRunner:
             run_depth_refiner=self.inference_cfg.run_depth_refiner,
             bsz_images=self.inference_cfg.bsz_images,
             bsz_objects=self.inference_cfg.bsz_objects,
+            return_debug_data=DEBUG_SAVE_COARSE,
         )
         elapsed = time.time() - t
+
+        # Optionally save coarse debug images (input crops and renders)
+        if DEBUG_SAVE_COARSE:
+            try:
+                coarse_debug = extra_data.get("coarse", {}).get("data", {}).get("debug", {})
+                images_crop = coarse_debug.get("images_crop")
+                renders = coarse_debug.get("renders")
+                if images_crop is not None and renders is not None:
+                    self._save_coarse_debug(images_crop, renders)
+            except Exception as e:
+                logger.warning(f"Could not save coarse debug images: {e}")
 
         # TODO (lmanuelli): Process this into a dict with keys like
         # - 'refiner/iteration=1`
@@ -207,3 +229,37 @@ class PredictionRunner:
             predictions[k] = tc.concatenate(v)
 
         return predictions
+
+    def _save_coarse_debug(self, images_crop: torch.Tensor, renders: torch.Tensor) -> None:
+        """Save a few examples of coarse input crops and renderings to disk.
+
+        Args:
+            images_crop: [B, M, C, H, W] tensor of input image crops.
+            renders: [B, M, C, H, W] tensor of rendered images.
+        """
+
+        if self._debug_saved_frames >= DEBUG_MAX_FRAMES:
+            return
+
+        DEBUG_COARSE_DIR.mkdir(parents=True, exist_ok=True)
+
+        # Ensure we only save RGB channels (ignore masks or extra channels if present)
+        B, M = images_crop.shape[0], images_crop.shape[1]
+
+        for b in range(B):
+            if self._debug_saved_frames >= DEBUG_MAX_FRAMES:
+                break
+
+            for m in range(M):
+                img = images_crop[b, m]
+                rend = renders[b, m]
+
+                # Keep only first 3 channels if there are more
+                img_to_save = img[:3]
+                rend_to_save = rend[:3]
+
+                base = f"frame{self._debug_saved_frames:04d}_hyp{m:03d}"
+                vutils.save_image(img_to_save, DEBUG_COARSE_DIR / f"{base}_input.png")
+                vutils.save_image(rend_to_save, DEBUG_COARSE_DIR / f"{base}_render.png")
+
+            self._debug_saved_frames += 1

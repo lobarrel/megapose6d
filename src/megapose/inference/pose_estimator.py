@@ -522,6 +522,7 @@ class PoseEstimator(torch.nn.Module):
         bsz_objects: Optional[int] = None,
         cuda_timer: bool = False,
         coarse_estimates: Optional[PoseEstimatesType] = None,
+        return_debug_data: bool = False,
     ) -> Tuple[PoseEstimatesType, dict]:
         """Runs the entire pose estimation pipeline.
 
@@ -577,6 +578,7 @@ class PoseEstimator(torch.nn.Module):
                 observation=observation,
                 detections=detections,
                 cuda_timer=cuda_timer,
+                return_debug_data=return_debug_data,
             )
             timing_str += f"coarse={coarse_extra_data['time']:.2f}, "
 
@@ -604,6 +606,7 @@ class PoseEstimator(torch.nn.Module):
             observation,
             data_TCO_refined,
             cuda_timer=cuda_timer,
+            return_debug_data=return_debug_data,
         )
         timing_str += f"scoring={scoring_extra_data['time']:.2f}, "
 

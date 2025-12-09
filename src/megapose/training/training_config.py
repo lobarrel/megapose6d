@@ -133,6 +133,7 @@ class TrainingConfig(omegaconf.dictconfig.DictConfig):
     vis_epoch_interval: int = 10
     vis_batch_size: int = 64
     vis_save_only_last: bool = False
+    save_renderings_during_val: bool = True  # Save rendering images during validation (for coarse estimator)
 
     # Misc
     pytorch_version: str = str(torch.__version__)

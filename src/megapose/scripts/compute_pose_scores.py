@@ -27,9 +27,10 @@ from megapose.evaluation.meters.utils import one_to_one_matching, angular_distan
 from megapose.lib3d.transform import Transform
 
 
-RESULTS_PATH = Path("local_data/results/ft-ft-20/webdataset.space_dataset_test/gt+SO3_grid/results.pth.tar")
+RESULTS_PATH = Path("local_data/results/pre-ft-2000/webdataset.space_dataset_test/gt+SO3_grid/results.pth.tar")
 DATASET_NAME = "webdataset.space_dataset_test"
 OUTPUT_DIR = RESULTS_PATH.parent / "pose_scores"
+EXCLUDE_ULYSSES = False
 
 
 def build_gt_data(
@@ -440,23 +441,24 @@ def main():
     pred_matched = matched["pred"]
     gt_matched = matched["gt"]
 
-    # # Filter out samples with label "ULYSSES"
-    # print(f"Filtering out samples with label 'ULYSSES'...")
-    # print(f"  Samples before filtering: {len(pred_matched)}")
-    
-    # # Create mask to exclude ULYSSES
-    # include_mask = pred_matched.infos["label"].astype(str) != "ULYSSES"
-    # n_excluded = (~include_mask).sum()
-    
-    # if n_excluded > 0:
-    #     print(f"  Excluding {n_excluded} samples with label 'ULYSSES'")
-    #     # Convert boolean mask to integer indices
-    #     include_indices = np.where(include_mask)[0]
-    #     # Filter both pred and gt using the indices
-    #     pred_matched = pred_matched[include_indices]
-    #     gt_matched = gt_matched[include_indices]
-    
-    # print(f"  Samples after filtering: {len(pred_matched)}")
+    if EXCLUDE_ULYSSES:
+        # Filter out samples with label "ULYSSES"
+        print(f"Filtering out samples with label 'ULYSSES'...")
+        print(f"  Samples before filtering: {len(pred_matched)}")
+        
+        # Create mask to exclude ULYSSES
+        include_mask = pred_matched.infos["label"].astype(str) != "ULYSSES"
+        n_excluded = (~include_mask).sum()
+        
+        if n_excluded > 0:
+            print(f"  Excluding {n_excluded} samples with label 'ULYSSES'")
+            # Convert boolean mask to integer indices
+            include_indices = np.where(include_mask)[0]
+            # Filter both pred and gt using the indices
+            pred_matched = pred_matched[include_indices]
+            gt_matched = gt_matched[include_indices]
+        
+        print(f"  Samples after filtering: {len(pred_matched)}")
 
     # 4) Compute pose scores
     print("Computing pose scores...")

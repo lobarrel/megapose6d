@@ -61,7 +61,7 @@ class Panda3dCameraData:
     resolution: Tuple[int, int]
     TWC: Transform = Transform((0.0, 0.0, 0.0, 1.0), (0.0, 0.0, 0.0))
     z_near: float = 0.1
-    z_far: float = 100
+    z_far: float = 150
     node_name: str = "camera"
     positioning_function: Optional[NodeFunction] = None
 

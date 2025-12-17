@@ -140,7 +140,25 @@ def draw_bounding_box(
     if color is None:
         color = [255, 0, 0]
 
-    x_min, y_min, x_max, y_max = bbox.astype(np.int64)
+    # Validate bounding box: check for NaN, inf, or invalid values
+    if np.any(np.isnan(bbox)) or np.any(np.isinf(bbox)):
+        # Skip drawing if bounding box contains invalid values
+        return img
+    
+    # Get image dimensions for clamping
+    img_h, img_w = img.shape[:2]
+    
+    # Clamp bounding box to valid image bounds
+    x_min = max(0, min(int(bbox[0]), img_w - 1))
+    y_min = max(0, min(int(bbox[1]), img_h - 1))
+    x_max = max(0, min(int(bbox[2]), img_w - 1))
+    y_max = max(0, min(int(bbox[3]), img_h - 1))
+    
+    # Check if bounding box is valid (width and height > 0)
+    if x_max <= x_min or y_max <= y_min:
+        # Skip drawing if bounding box is invalid
+        return img
+    
     img = cv2.rectangle(img, (x_min, y_min), (x_max, y_max), color, 2)
 
     return img

@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Dict
 
 # Third Party
+import cv2
 import numpy as np
 import torch
 import torchnet
@@ -44,8 +45,9 @@ from megapose.models.pose_rigid import PosePredictor
 from megapose.training.training_config import TrainingConfig
 from megapose.training.utils import cast, cast_images
 from megapose.utils.logging import get_logger
+from megapose.utils.distributed import get_rank
 from megapose.visualization.bokeh_plotter import BokehPlotter
-from megapose.visualization.utils import tensor_image_to_uint8
+from megapose.visualization.utils import draw_bounding_box, tensor_image_to_uint8
 
 logger = get_logger(__name__)
 
@@ -146,6 +148,8 @@ def megapose_forward_loss(
         raise ValueError(cfg.hypotheses_init_method)
 
     hypotheses_image_ids_flat = hypotheses_image_ids.flatten(0, 1)
+    # Use GT pose for each hypothesis
+    TCO_gt_flat = TCO_gt.unsqueeze(1).repeat(1, n_hypotheses, 1, 1).flatten(0, 1)
     outputs = model(
         images=images[hypotheses_image_ids_flat],
         K=K[hypotheses_image_ids_flat],
@@ -153,6 +157,7 @@ def megapose_forward_loss(
         labels=np.ravel(hypotheses_labels),
         n_iterations=n_iterations,
         random_ambient_light=cfg.random_ambient_light,
+        #TCO_gt=TCO_gt_flat,
     )
 
     meshes = mesh_db.select(labels_gt)
@@ -232,11 +237,22 @@ def megapose_forward_loss(
 
     meters["loss_total"].add(loss.item())
 
-    # Save rendering images and input crops during validation for coarse estimator
-    if (
-        not train
-        and cfg.save_renderings_during_val
-        and cfg.hypotheses_init_method == "coarse_classif_multiview_paper"
+    # Save rendering images and input crops during training/validation.
+    # - For coarse estimator: typically enabled during validation via save_renderings_during_val.
+    # - For refiner: can be enabled during training via save_renderings_during_train.
+    # Only do this on rank 0 to avoid duplicated images when using DDP.
+    if get_rank() == 0 and (
+        (
+            cfg.save_renderings_during_val
+            and not train  # validation
+        )
+        or (
+            cfg.save_renderings_during_train
+            and train  # training
+        )
+    ) and cfg.hypotheses_init_method in (
+        "coarse_classif_multiview_paper",
+        "refiner_gt+noise",
     ):
         # Get epoch and save_dir from debug_dict
         epoch = debug_dict.get("epoch", None)
@@ -245,10 +261,14 @@ def megapose_forward_loss(
         
         if epoch is not None and save_dir is not None:
             save_dir = Path(save_dir)
-            renderings_dir = save_dir / "renderings" / f"epoch={epoch}"
-            input_crops_dir = save_dir / "input_crops" / f"epoch={epoch}"
+            # Use 'train' or 'val' subdirectory to distinguish between training and validation
+            split_name = "train" if train else "val"
+            renderings_dir = save_dir / "renderings" / split_name / f"epoch={epoch}"
+            input_crops_dir = save_dir / "input_crops" / split_name / f"epoch={epoch}"
+            bbox_visualizations_dir = save_dir / "bbox_visualizations" / split_name / f"epoch={epoch}"
             renderings_dir.mkdir(parents=True, exist_ok=True)
             input_crops_dir.mkdir(parents=True, exist_ok=True)
+            bbox_visualizations_dir.mkdir(parents=True, exist_ok=True)
             
             n_views = cfg.n_rendered_views
             last_iter_outputs = outputs[f"iteration={n_iterations}"]
@@ -263,10 +283,69 @@ def megapose_forward_loss(
             images_crop = last_iter_outputs.images_crop
             images_crop = images_crop.view(batch_size, n_hypotheses, *images_crop.shape[-3:])
             
+            # Get bounding boxes from outputs (boxes_rend are the bounding boxes from projection)
+            # boxes_rend shape: (batch_size * n_hypotheses, 4) where 4 is [xmin, ymin, xmax, ymax]
+            boxes_rend = last_iter_outputs.boxes_rend
+            boxes_rend = boxes_rend.view(batch_size, n_hypotheses, 4)
+            
+            # Get original images (convert from normalized [0,1] back to [0,255])
+            # images shape: (batch_size, nchannels, h, w)
+            original_images_np = []
+            for batch_idx in range(batch_size):
+                # Get the original image for this batch item
+                # Note: images are normalized to [0,1], convert back to [0,255]
+                img_tensor = images[batch_idx, :3]  # Get RGB channels
+                img_np = tensor_image_to_uint8(img_tensor)
+                original_images_np.append(img_np)
+            
+            # Project object center (origin) using GT pose and hypothesis poses
+            # Object center in object frame is [0, 0, 0]
+            object_center_3d = torch.zeros(batch_size, 1, 3, device=device, dtype=dtype)
+            
+            # Project using GT pose
+            object_center_gt_uv = project_points_robust(object_center_3d, K, TCO_gt)
+            object_center_gt_uv = object_center_gt_uv.squeeze(1).cpu().numpy()  # (batch_size, 2)
+            
+            # Project using hypothesis poses
+            # Flatten hypotheses for projection
+            hypotheses_TCO_init_flat = hypotheses_TCO_init.flatten(0, 1)  # (batch_size * n_hypotheses, 4, 4)
+            K_flat = K[hypotheses_image_ids_flat]  # (batch_size * n_hypotheses, 3, 3)
+            object_center_3d_flat = object_center_3d[hypotheses_image_ids_flat]  # (batch_size * n_hypotheses, 1, 3)
+            object_center_hyp_uv_flat = project_points_robust(object_center_3d_flat, K_flat, hypotheses_TCO_init_flat)
+            object_center_hyp_uv = object_center_hyp_uv_flat.squeeze(1).view(batch_size, n_hypotheses, 2).cpu().numpy()  # (batch_size, n_hypotheses, 2)
+            
             # Save renderings and input crops for each batch item, hypothesis, and view
             n_saved_renderings = 0
             n_saved_inputs = 0
+            n_saved_bbox_viz = 0
+            # Colors for different hypotheses
+            colors = [
+                [255, 0, 0],      # red
+                [0, 255, 0],      # green
+                [0, 0, 255],      # blue
+                [255, 255, 0],    # yellow
+                [0, 255, 255],    # cyan
+                [255, 0, 255],    # magenta
+            ]
+            
             for batch_idx in range(batch_size):
+                # Get original image for this batch item
+                original_img = original_images_np[batch_idx].copy()
+                # Create a combined image with all bounding boxes
+                combined_img = original_img.copy()
+                
+                # Draw GT bounding box (white color for GT)
+                bbox_gt = bboxes_gt[batch_idx].cpu().numpy()
+                gt_color = [255, 255, 255]  # white
+                combined_img = draw_bounding_box(combined_img, bbox_gt, color=gt_color)
+                
+                # Draw GT object center (white circle)
+                center_gt_uv = object_center_gt_uv[batch_idx]
+                if not (np.isnan(center_gt_uv).any() or np.isinf(center_gt_uv).any()):
+                    center_gt_uv_int = center_gt_uv.astype(int)
+                    # Draw a filled circle for GT center
+                    cv2.circle(combined_img, tuple(center_gt_uv_int), 5, gt_color, -1)
+                
                 for hyp_idx in range(n_hypotheses):
                     # Save input crop (same for all views, so save once per hypothesis)
                     image_crop_ = images_crop[batch_idx, hyp_idx]
@@ -280,6 +359,32 @@ def megapose_forward_loss(
                     image_crop_img.save(input_crop_path)
                     n_saved_inputs += 1
                     
+                    # Visualize bounding box on original image
+                    # boxes_rend shape: (batch_size, n_hypotheses, 4) where 4 is [xmin, ymin, xmax, ymax]
+                    bbox = boxes_rend[batch_idx, hyp_idx].cpu().numpy()
+                    # Validate bounding box before drawing (skip if invalid)
+                    if not (np.any(np.isnan(bbox)) or np.any(np.isinf(bbox))):
+                        # Draw bounding box with different color for each hypothesis
+                        color = colors[hyp_idx % len(colors)]
+                        img_with_bbox = draw_bounding_box(original_img.copy(), bbox, color=color)
+                        # Also add to combined image
+                        combined_img = draw_bounding_box(combined_img, bbox, color=color)
+                    else:
+                        # If bounding box is invalid, just use the original image
+                        img_with_bbox = original_img.copy()
+                    
+                    # Also draw GT bounding box and center on individual visualization for reference
+                    img_with_bbox = draw_bounding_box(img_with_bbox, bbox_gt, color=gt_color)
+                    if not (np.isnan(center_gt_uv).any() or np.isinf(center_gt_uv).any()):
+                        center_gt_uv_int = center_gt_uv.astype(int)
+                        cv2.circle(img_with_bbox, tuple(center_gt_uv_int), 5, gt_color, -1)
+                        cv2.circle(img_with_bbox, tuple(center_gt_uv_int), 8, gt_color, 2)
+                    
+                    # Save individual visualization
+                    bbox_viz_path = bbox_visualizations_dir / f"batch={batch_idx_offset + batch_idx}_hyp={hyp_idx}.png"
+                    Image.fromarray(img_with_bbox).save(bbox_viz_path)
+                    n_saved_bbox_viz += 1
+                    
                     # Save renderings for each view
                     for view_idx in range(n_views):
                         render_ = renders[batch_idx, hyp_idx, view_idx]
@@ -292,11 +397,17 @@ def megapose_forward_loss(
                         render_path = renderings_dir / f"batch={batch_idx_offset + batch_idx}_hyp={hyp_idx}_view={view_idx}.png"
                         render_img.save(render_path)
                         n_saved_renderings += 1
+                
+                # Save combined visualization with all bounding boxes
+                combined_viz_path = bbox_visualizations_dir / f"batch={batch_idx_offset + batch_idx}_all_hyp.png"
+                Image.fromarray(combined_img).save(combined_viz_path)
             
             if n_saved_renderings > 0:
                 logger.debug(f"Saved {n_saved_renderings} rendering images to {renderings_dir}")
             if n_saved_inputs > 0:
                 logger.debug(f"Saved {n_saved_inputs} input crop images to {input_crops_dir}")
+            if n_saved_bbox_viz > 0:
+                logger.debug(f"Saved {n_saved_bbox_viz} bounding box visualizations to {bbox_visualizations_dir}")
 
     if make_visualization:
 

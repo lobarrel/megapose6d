@@ -61,7 +61,16 @@ def boxes_from_uv(uv):
     x2 = uv[..., [0]].max(dim=1)[0]
     y2 = uv[..., [1]].max(dim=1)[0]
 
-    return torch.cat((x1, y1, x2, y2), dim=1)
+    boxes = torch.cat((x1, y1, x2, y2), dim=1)
+    
+    # Check for invalid boxes (NaN or inf) and replace with zeros
+    # This can happen when all points project to invalid locations
+    invalid_mask = torch.any(torch.isnan(boxes) | torch.isinf(boxes), dim=1)
+    if torch.any(invalid_mask):
+        # Set invalid boxes to zero (will be handled downstream)
+        boxes[invalid_mask] = 0.0
+    
+    return boxes
 
 
 def get_K_crop_resize(
@@ -84,7 +93,8 @@ def get_K_crop_resize(
     orig_size = torch.tensor(orig_size, dtype=torch.float)
     crop_resize = torch.tensor(crop_resize, dtype=torch.float)
 
-    final_width, final_height = max(crop_resize), min(crop_resize)
+    # crop_resize is (height, width), extract explicitly
+    final_height, final_width = crop_resize[0].item(), crop_resize[1].item()
     crop_width = boxes[:, 2] - boxes[:, 0]
     crop_height = boxes[:, 3] - boxes[:, 1]
     crop_cj = (boxes[:, 0] + boxes[:, 2]) / 2

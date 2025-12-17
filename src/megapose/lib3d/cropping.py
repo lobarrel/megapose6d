@@ -27,10 +27,12 @@ from megapose.datasets.pose_dataset import PoseDataset
 from .camera_geometry import boxes_from_uv, project_points, project_points_robust
 
 
-def deepim_boxes(rend_center_uv, obs_boxes, rend_boxes, lamb=1.4, im_size=(240, 320), clamp=False):
+def deepim_boxes(rend_center_uv, obs_boxes, rend_boxes, lamb=1.4, im_size=(240, 320), clamp=False, output_size=None):
     """
     gt_boxes: N x 4
     crop_boxes: N x 4
+    im_size: (height, width) of the input image
+    output_size: (height, width) of the output crop - crop box will match this aspect ratio
     """
     lobs, robs, uobs, dobs = obs_boxes[:, [0, 2, 1, 3]].t()
     lrend, rrend, urend, drend = rend_boxes[:, [0, 2, 1, 3]].t()
@@ -42,9 +44,15 @@ def deepim_boxes(rend_center_uv, obs_boxes, rend_boxes, lamb=1.4, im_size=(240, 
     urend, drend = urend.unsqueeze(-1), drend.unsqueeze(-1)
 
     xc, yc = xc.unsqueeze(-1), yc.unsqueeze(-1)
-    w = max(im_size)
-    h = min(im_size)
-    r = w / h
+    # im_size is (height, width), extract actual dimensions
+    im_h, im_w = im_size[0], im_size[1]
+    # Use output_size aspect ratio if provided, otherwise use input image aspect ratio
+    # This ensures the crop box matches the aspect ratio it will be resized to
+    if output_size is not None:
+        out_h, out_w = output_size[0], output_size[1]
+        r = out_w / out_h  # Aspect ratio of output (width/height)
+    else:
+        r = im_w / im_h  # Aspect ratio of input image (width/height)
 
     xdists = torch.cat(
         ((lobs - xc).abs(), (lrend - xc).abs(), (robs - xc).abs(), (rrend - xc).abs()), dim=1
@@ -60,10 +68,10 @@ def deepim_boxes(rend_center_uv, obs_boxes, rend_boxes, lamb=1.4, im_size=(240, 
     xc, yc = xc.squeeze(-1), yc.squeeze(-1)
     x1, y1, x2, y2 = xc - width / 2, yc - height / 2, xc + width / 2, yc + height / 2
     boxes = torch.cat((x1.unsqueeze(1), y1.unsqueeze(1), x2.unsqueeze(1), y2.unsqueeze(1)), dim=1)
-    assert not clamp
     if clamp:
-        boxes[:, [0, 2]] = torch.clamp(boxes[:, [0, 2]], 0, w - 1)
-        boxes[:, [1, 3]] = torch.clamp(boxes[:, [1, 3]], 0, h - 1)
+        # Use actual image dimensions for clamping (not swapped)
+        boxes[:, [0, 2]] = torch.clamp(boxes[:, [0, 2]], 0, im_w - 1)
+        boxes[:, [1, 3]] = torch.clamp(boxes[:, [1, 3]], 0, im_h - 1)
     return boxes
 
 
@@ -75,7 +83,7 @@ def deepim_crops(images, obs_boxes, K, TCO_pred, O_vertices, output_size=None, l
     uv = project_points(O_vertices, K, TCO_pred)
     rend_boxes = boxes_from_uv(uv)
     rend_center_uv = project_points(torch.zeros(batch_size, 1, 3).to(device), K, TCO_pred)
-    boxes = deepim_boxes(rend_center_uv, obs_boxes, rend_boxes, im_size=(h, w), lamb=lamb)
+    boxes = deepim_boxes(rend_center_uv, obs_boxes, rend_boxes, im_size=(h, w), lamb=lamb, output_size=output_size)
     boxes = torch.cat((torch.arange(batch_size).unsqueeze(1).to(device).float(), boxes), dim=1)
     crops = crop_images(images, boxes, output_size=output_size, sampling_ratio=4)
     return boxes[:, 1:], crops
@@ -102,7 +110,8 @@ def deepim_crops_robust(
     TCR = TCO_pred.clone()
     TCR[:, :3, -1] = tCR_in
     rend_center_uv = project_points_robust(torch.zeros(batch_size, 1, 3).to(device), K, TCR)
-    boxes = deepim_boxes(rend_center_uv, obs_boxes, rend_boxes, im_size=(h, w), lamb=lamb)
+    # Pass output_size so crop box matches the aspect ratio it will be resized to
+    boxes = deepim_boxes(rend_center_uv, obs_boxes, rend_boxes, im_size=(h, w), lamb=lamb, clamp=False, output_size=output_size)
     boxes = torch.cat((torch.arange(batch_size).unsqueeze(1).to(device).float(), boxes), dim=1)
     crops = None
     if return_crops:

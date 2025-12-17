@@ -184,6 +184,7 @@ class PosePredictor(nn.Module):
         TCO: torch.Tensor,
         tCR: torch.Tensor,
         labels: List[str],
+        tCR_gt: Optional[torch.Tensor] = None,
     ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         """Crop input images.
 
@@ -198,6 +199,8 @@ class PosePredictor(nn.Module):
             TCO (torch.Tensor): (bsz, 4, 4)
             tCR (torch.Tensor): (bsz, 3) Position of the reference point wrt camera.
             labels (List[str]): Object labels
+            tCR_gt (torch.Tensor, optional): (bsz, 3) GT position of the reference point.
+                If provided, this will be used for cropping instead of tCR.
 
         Returns:
             images_cropped: Images cropped and resized to self.render_size
@@ -217,12 +220,16 @@ class PosePredictor(nn.Module):
 
         uv = project_points_robust(points, K, TCO)
         boxes_rend = boxes_from_uv(uv)
+        
+        # Use GT translation for tCR if provided, otherwise use the input tCR
+        tCR_for_crop = tCR_gt if tCR_gt is not None else tCR
+        
         boxes_crop, images_cropped = deepim_crops_robust(
             images=images,
             obs_boxes=boxes_rend,
             K=K,
             TCO_pred=TCO,
-            tCR_in=tCR,
+            tCR_in=tCR_for_crop,
             O_vertices=points,
             output_size=self.render_size,
             lamb=1.4,
@@ -503,6 +510,7 @@ class PosePredictor(nn.Module):
         TCO: torch.Tensor,
         n_iterations: int = 1,
         random_ambient_light: bool = False,
+        TCO_gt: Optional[torch.Tensor] = None,
     ) -> Dict[str, PosePredictorOutput]:
 
         timing_dict: Dict[str, float] = defaultdict(float)
@@ -527,6 +535,12 @@ class PosePredictor(nn.Module):
             tOR = torch.zeros(bsz, 3, device=device, dtype=dtype)
             tCR = TCO_input[..., :3, [-1]] + TCO_input[..., :3, :3] @ tOR.unsqueeze(-1)
             tCR = tCR.squeeze(-1)
+            
+            # Compute GT tCR if GT pose is provided (for cropping)
+            tCR_gt = None
+            if TCO_gt is not None:
+                tCR_gt = TCO_gt[..., :3, [-1]] + TCO_gt[..., :3, :3] @ tOR.unsqueeze(-1)
+                tCR_gt = tCR_gt.squeeze(-1)
 
             TCV_O_input = make_TCO_multiview(
                 TCO=TCO_input,
@@ -544,7 +558,7 @@ class PosePredictor(nn.Module):
             tCV_R = tCV_R.squeeze(-1).view(bsz, TCV_O_input.shape[1], 3)
 
             images_crop, K_crop, boxes_rend, boxes_crop = self.crop_inputs(
-                images, K, TCO_input, tCR, labels
+                images, K, TCO_input, tCR, labels, tCR_gt=tCR_gt
             )
 
             KV_crop = self.compute_crops_multiview(images, K, TCV_O_input, tCV_R, labels)

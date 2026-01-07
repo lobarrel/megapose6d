@@ -119,7 +119,7 @@ class TrainingConfig(omegaconf.dictconfig.DictConfig):
 
     # Misc
     n_iterations: int = 3
-    add_iteration_epoch_interval: int = 100
+    add_iteration_epoch_interval: int = 50
     random_ambient_light: bool = True
 
     # Loss
@@ -133,8 +133,13 @@ class TrainingConfig(omegaconf.dictconfig.DictConfig):
     vis_epoch_interval: int = 10
     vis_batch_size: int = 64
     vis_save_only_last: bool = False
-    save_renderings_during_val: bool = True  # Save rendering images during validation (for coarse estimator)
+    save_renderings_during_val: bool = True  # Save rendering images during validation
+    save_renderings_during_train: bool = False  # Save rendering images during training
 
+    # Fine-tuning
+    freeze_backbone: bool = False  # If True, freezes backbone layers when using pretrained model
+    unfreeze_backbone_layers: Optional[List[str]] = None  # List of backbone layers to unfreeze (e.g., ["layer4"]). If None, all backbone layers are frozen when freeze_backbone=True
+    
     # Misc
     pytorch_version: str = str(torch.__version__)
     sync_batchnorm: bool = False

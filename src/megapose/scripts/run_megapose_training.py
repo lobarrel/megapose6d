@@ -118,7 +118,7 @@ def train_on_gso(
 
 
 def train_on_space_dataset(cfg: TrainingConfig) -> TrainingConfig:
-    cfg.input_resize = (640, 480)  # Adjust as needed
+    cfg.input_resize = (960, 720)  # Adjust as needed
     cfg.train_datasets.append(
         DatasetConfig(
             ds_name="webdataset.space_dataset_train",  # Points to your webdataset folder
@@ -134,8 +134,17 @@ def train_on_space_dataset(cfg: TrainingConfig) -> TrainingConfig:
         )
     )
     cfg.n_symmetries_batch = 1
-    #cfg.run_id_pretrain = "coarse-rgb-906902141"
-    cfg.resume_run_id = "coarse-space-dataset--156749"  # Replace with actual run ID if resuming
+    cfg.run_id_pretrain = "refiner-rgb-653307694"
+    cfg.save_renderings_during_val = True
+    cfg.save_renderings_during_train = False
+    cfg.freeze_backbone = True
+    cfg.unfreeze_backbone_layers = None
+    #cfg.unfreeze_backbone_layers = ["layer4"]  # Uncomment to also train layer4
+    cfg.n_epochs = 200
+    cfg.lr = 5e-5
+    cfg.n_epochs_warmup = 20
+    cfg.add_iteration_epoch_interval = 50
+    #cfg.resume_run_id = "refiner-space--629985"  # Replace with actual run ID if resuming
     return cfg
 
 
@@ -162,6 +171,9 @@ def make_coarse_cfg(cfg: TrainingConfig) -> TrainingConfig:
     cfg.loss_alpha_renderings_confidence = 1.0
     cfg.remove_TCO_rendering = True
     cfg.predict_pose_update = False
+    cfg.n_epochs = 50
+    # cfg.lr = 1e-4
+    # cfg.weight_decay = 1e-4
     return cfg
 
 
@@ -284,11 +296,11 @@ def update_cfg_with_config_id(cfg: TrainingConfig, config_id: str) -> TrainingCo
         cfg = make_coarse_cfg(cfg)
         cfg = train_on_gso_and_shapenet(cfg)
 
-    elif config_id == "refiner-space-dataset":
+    elif config_id == "refiner-space":
         cfg = make_refiner_cfg(cfg)
         cfg = train_on_space_dataset(cfg)
     
-    elif config_id == "coarse-space-dataset":
+    elif config_id == "coarse-space":
         cfg = make_coarse_cfg(cfg)
         cfg = train_on_space_dataset(cfg)
 

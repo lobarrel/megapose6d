@@ -170,9 +170,64 @@ def megapose_forward_loss(
     list_rendering_logits = []
 
     time_render = 0
+    # Numerical debug information (filled per iteration, read by the training loop)
+    # Keep it lightweight: store scalars only.
+    if debug_dict is not None:
+        debug_dict["numerical"] = debug_dict.get("numerical", {})
+        debug_dict["numerical"]["per_refiner_iteration"] = []
 
     for n in range(n_iterations):
         iter_outputs = outputs[f"iteration={n+1}"]
+
+        # Collect numerical diagnostics that often explain NaN/Inf training instabilities.
+        # Note: iter_outputs tensors are shaped [B*n_hypotheses, ...].
+        try:
+            with torch.no_grad():
+                K_crop_n = iter_outputs.K_crop  # [B*n_hyp, 3, 3]
+                boxes_crop_n = iter_outputs.boxes_crop  # [B*n_hyp, 4] (x1,y1,x2,y2)
+                tCR_n = iter_outputs.tCR  # [B*n_hyp, 3]
+                H_out = int(iter_outputs.images_crop.shape[-2])
+                W_out = int(iter_outputs.images_crop.shape[-1])
+
+                fx_n = K_crop_n[:, 0, 0]
+                fy_n = K_crop_n[:, 1, 1]
+                cx_n = K_crop_n[:, 0, 2]
+                cy_n = K_crop_n[:, 1, 2]
+                z_n = tCR_n[:, 2]
+                crop_w_n = boxes_crop_n[:, 2] - boxes_crop_n[:, 0]
+                crop_h_n = boxes_crop_n[:, 3] - boxes_crop_n[:, 1]
+
+                invalid_pp = ((cx_n < 0) | (cx_n > (W_out - 1)) | (cy_n < 0) | (cy_n > (H_out - 1)))
+
+                if debug_dict is not None:
+                    debug_dict["numerical"]["per_refiner_iteration"].append(
+                        {
+                            "iter": int(n + 1),
+                            "W_out": int(W_out),
+                            "H_out": int(H_out),
+                            "tCR_z_min": float(z_n.min().item()),
+                            "tCR_z_max": float(z_n.max().item()),
+                            "tCR_z_mean": float(z_n.mean().item()),
+                            "fx_min": float(fx_n.min().item()),
+                            "fx_max": float(fx_n.max().item()),
+                            "fy_min": float(fy_n.min().item()),
+                            "fy_max": float(fy_n.max().item()),
+                            "cx_min": float(cx_n.min().item()),
+                            "cx_max": float(cx_n.max().item()),
+                            "cy_min": float(cy_n.min().item()),
+                            "cy_max": float(cy_n.max().item()),
+                            "invalid_principal_point_count": int(invalid_pp.sum().item()),
+                            "crop_w_min": float(crop_w_n.min().item()),
+                            "crop_w_max": float(crop_w_n.max().item()),
+                            "crop_h_min": float(crop_h_n.min().item()),
+                            "crop_h_max": float(crop_h_n.max().item()),
+                            "nonfinite_K_crop": int((~torch.isfinite(K_crop_n)).any().item()),
+                            "nonfinite_tCR": int((~torch.isfinite(tCR_n)).any().item()),
+                        }
+                    )
+        except Exception:
+            # Never fail training because of debug logging.
+            pass
 
         loss_TCO_iter, loss_TCO_iter_data = None, None
         if cfg.predict_pose_update:

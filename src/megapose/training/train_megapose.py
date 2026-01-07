@@ -20,6 +20,7 @@ import functools
 import os
 import time
 from collections import defaultdict
+import json
 from typing import Any, Dict, List
 
 # Third Party
@@ -28,7 +29,7 @@ import torch
 import torch.distributed as dist
 from omegaconf import OmegaConf
 from torch.backends import cudnn
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, ConcatDataset
 from torchnet.meter import AverageValueMeter
 from tqdm import tqdm
 
@@ -51,6 +52,7 @@ from megapose.training.pose_models_cfg import check_update_config, create_model_
 from megapose.training.training_config import DatasetConfig, TrainingConfig
 from megapose.training.utils import (
     CudaTimer,
+    freeze_backbone_layers,
     make_lr_ratio_function,
     make_optimizer,
     write_logs,
@@ -177,11 +179,38 @@ def train_megapose(cfg: TrainingConfig) -> None:
     )
     iter_train = iter(ds_iter_train)
 
+    iter_val = None
     ds_iter_val = None
+    val_dataset_info = None
     if len(cfg.val_datasets) > 0:
-        scene_ds_val = make_iterable_scene_dataset(cfg.val_datasets, deterministic=True)
+        # For validation, use map-style datasets to iterate through ALL samples
+        # Build map-style SceneDatasets (not iterable) for validation
+        val_scene_datasets = []
+        for this_dataset_config in cfg.val_datasets:
+            ds = make_scene_dataset(
+                this_dataset_config.ds_name,
+                load_depth=cfg.input_depth,
+            )
+            # Ensure it's a map-style dataset (has frame_index)
+            assert isinstance(ds, SceneDataset), f"Validation dataset {this_dataset_config.ds_name} must be a SceneDataset with frame_index"
+            assert ds.frame_index is not None, f"Validation dataset {this_dataset_config.ds_name} must have frame_index loaded"
+            # Repeat dataset if needed
+            for _ in range(this_dataset_config.n_repeats):
+                val_scene_datasets.append(ds)
+            logger.info(f"Loaded validation dataset {this_dataset_config.ds_name} with {len(ds)} samples")
+        
+        # Concatenate all validation datasets
+        if len(val_scene_datasets) == 1:
+            val_scene_ds = val_scene_datasets[0]
+        else:
+            val_scene_ds = ConcatDataset(val_scene_datasets)
+        
+        total_val_samples = len(val_scene_ds)
+        logger.info(f"Total validation samples: {total_val_samples}")
+        
+        # Create PoseDataset from map-style dataset
         ds_val = PoseDataset(
-            scene_ds_val,
+            val_scene_ds,
             resize=cfg.input_resize,
             apply_rgb_augmentation=False,
             apply_depth_augmentation=False,
@@ -189,15 +218,46 @@ def train_megapose(cfg: TrainingConfig) -> None:
             min_area=cfg.min_area,
             keep_labels_set=this_rank_labels,
         )
-        ds_iter_val = DataLoader(
-            ds_val,
-            batch_size=cfg.batch_size,
-            num_workers=cfg.n_dataloader_workers,
-            worker_init_fn=worker_init_fn,
-            collate_fn=ds_train.collate_fn,
-            persistent_workers=True,
-            pin_memory=True,
-        )
+        
+        # Create a map-style wrapper that adds __len__ support
+        # Pre-filter valid samples to avoid None returns
+        valid_indices = []
+        logger.info("Pre-filtering validation dataset to find valid samples...")
+        for idx in tqdm(range(total_val_samples), desc="Scanning validation samples"):
+            data = ds_val[idx]
+            if data is not None:
+                valid_indices.append(idx)
+        
+        if len(valid_indices) == 0:
+            raise ValueError("No valid samples found in validation dataset!")
+        
+        logger.info(f"Found {len(valid_indices)} valid samples out of {total_val_samples} total samples")
+        
+        class MapStylePoseDataset(torch.utils.data.Dataset):
+            def __init__(self, pose_dataset: PoseDataset, valid_indices: List[int]):
+                self.pose_dataset = pose_dataset
+                self.valid_indices = valid_indices
+            
+            def __len__(self):
+                return len(self.valid_indices)
+            
+            def __getitem__(self, idx):
+                original_idx = self.valid_indices[idx]
+                return self.pose_dataset[original_idx]
+        
+        ds_val_map = MapStylePoseDataset(ds_val, valid_indices)
+        n_valid_samples = len(valid_indices)
+        
+        # Store validation dataset info - we'll create DataLoader in validation function
+        # to iterate through all samples
+        val_dataset_info = {
+            'ds_val': ds_val_map,
+            'total_samples': n_valid_samples,  # Use filtered count
+            'batch_size': cfg.batch_size,
+            'n_workers': cfg.n_dataloader_workers,
+            'collate_fn': ds_train.collate_fn,
+        }
+        ds_iter_val = val_dataset_info  # Store info instead of DataLoader
 
     renderer = Panda3dBatchRenderer(
         object_dataset=renderer_obj_dataset,
@@ -232,6 +292,11 @@ def train_megapose(cfg: TrainingConfig) -> None:
             logger.warning(f"Unexpected {len(unexpected_keys)} keys in checkpoint: {unexpected_keys[:5]}{'...' if len(unexpected_keys) > 5 else ''}")
         
         logger.info(f"Using pretrained model from {pretrain_path}.")
+        
+        # Freeze backbone layers if requested
+        if cfg.freeze_backbone:
+            freeze_backbone_layers(model, unfreeze_layers=cfg.unfreeze_backbone_layers)
+            logger.info("Backbone layers frozen for fine-tuning.")
 
     if cfg.resume_run_id:
         resume_run_dir = EXP_DIR / cfg.resume_run_id
@@ -267,12 +332,8 @@ def train_megapose(cfg: TrainingConfig) -> None:
     lr_scheduler.last_epoch = (  # type: ignore
         start_epoch * this_rank_epoch_size // cfg.batch_size - 1
     )
-
-    lr_scheduler.step()
-    # Just remove the annoying warnings
-    optimizer._step_count = 1  # type: ignore
-    lr_scheduler.step()
-    optimizer._step_count = 0  # type: ignore
+    # Note: We don't call lr_scheduler.step() here because the optimizer hasn't been stepped yet.
+    # The scheduler will be stepped correctly in the training loop after optimizer.step().
 
     scaler = torch.cuda.amp.GradScaler()
 
@@ -293,6 +354,16 @@ def train_megapose(cfg: TrainingConfig) -> None:
             meters = meters_train
             set_seed(epoch * get_rank() + get_rank())
             model.train()
+            # Write one JSON line per training step (rank 0 only)
+            loss_log_path = None
+            if get_rank() == 0 and cfg.save_dir is not None:
+                # Ensure the run directory exists before writing logs
+                os.makedirs(cfg.save_dir, exist_ok=True)
+                loss_log_path = os.path.join(cfg.save_dir, "loss_log.txt")
+                # Write a header once for convenience if file doesn't exist
+                if not os.path.exists(loss_log_path):
+                    with open(loss_log_path, "w", encoding="utf-8") as f:
+                        f.write("# One JSON object per line. Keys: epoch, step_in_epoch, global_step, loss, grad_norm, lr, time_*, numerical\n")
             pbar = tqdm(
                 range(this_rank_n_batch_per_epoch), ncols=120, disable=cfg.logging_style != "tqdm"
             )
@@ -304,7 +375,11 @@ def train_megapose(cfg: TrainingConfig) -> None:
 
                 optimizer.zero_grad()
 
-                debug_dict: Dict[str, Any] = dict()
+                debug_dict: Dict[str, Any] = dict(
+                    epoch=epoch,
+                    save_dir=cfg.save_dir,
+                    batch_idx_offset=n * cfg.batch_size,
+                )
                 timer_forward = CudaTimer(enabled=cfg.cuda_timing)
                 timer_forward.start()
                 with torch.cuda.amp.autocast():
@@ -333,6 +408,29 @@ def train_megapose(cfg: TrainingConfig) -> None:
                 timer_backward.end()
 
                 lr_scheduler.step()
+
+                # Append per-step debug information to loss_log.txt (rank 0 only)
+                if loss_log_path is not None:
+                    try:
+                        global_step = (epoch - 1) * this_rank_n_batch_per_epoch + n
+                        log_obj = {
+                            "epoch": int(epoch),
+                            "step_in_epoch": int(n),
+                            "global_step": int(global_step),
+                            "loss": float(loss.item()),
+                            "grad_norm": float(torch.as_tensor(total_grad_norm).item()),
+                            "lr": float(optimizer.param_groups[0]["lr"]),
+                            "time_forward": float(timer_forward.elapsed()),
+                            "time_backward": float(timer_backward.elapsed()),
+                            "time_render": float(time_render),
+                            "time_data": float(time_data),
+                            "numerical": debug_dict.get("numerical", {}),
+                        }
+                        with open(loss_log_path, "a", encoding="utf-8") as f:
+                            f.write(json.dumps(log_obj) + "\n")
+                    except Exception:
+                        # Never fail training because logging failed
+                        pass
 
                 time_iter = time.time() - start_iter
                 if n > 0:
@@ -368,15 +466,25 @@ def train_megapose(cfg: TrainingConfig) -> None:
         def validation() -> None:
             assert ds_iter_val is not None
             model.eval()
-            iter_val = iter(ds_iter_val)
-            n_batch = (cfg.val_size // get_world_size()) // cfg.batch_size
-            pbar = tqdm(range(n_batch), ncols=120)
-            for n in pbar:
-                data = next(iter_val)
+            # Create DataLoader to iterate through ALL validation samples
+            val_loader = DataLoader(
+                ds_iter_val['ds_val'],
+                batch_size=ds_iter_val['batch_size'],
+                shuffle=False,  # Don't shuffle - iterate through all samples in order
+                num_workers=ds_iter_val['n_workers'],
+                worker_init_fn=worker_init_fn,
+                collate_fn=ds_iter_val['collate_fn'],
+                persistent_workers=False,
+                pin_memory=True,
+            )
+            total_batches = len(val_loader)
+            logger.info(f"Validation: processing {ds_iter_val['total_samples']} samples in {total_batches} batches")
+            pbar = tqdm(val_loader, total=total_batches, ncols=120, desc=f"Val epoch {epoch}")
+            for n, data in enumerate(pbar):
                 debug_dict: Dict[str, Any] = dict(
                     epoch=epoch,
                     save_dir=cfg.save_dir,
-                    batch_idx_offset=n * cfg.batch_size,
+                    batch_idx_offset=n * ds_iter_val['batch_size'],
                 )
                 # Use AMP in validation to match training and avoid numerical issues
                 with torch.cuda.amp.autocast():
@@ -400,7 +508,18 @@ def train_megapose(cfg: TrainingConfig) -> None:
             """Create visualization bokeh documents from validation data."""
             assert ds_iter_val is not None
             model.eval()
-            iter_val = iter(ds_iter_val)
+            # Create a temporary DataLoader for visualization (just one batch)
+            val_loader = DataLoader(
+                ds_iter_val['ds_val'],
+                batch_size=ds_iter_val['batch_size'],
+                shuffle=True,  # Shuffle for visualization to get random samples
+                num_workers=ds_iter_val['n_workers'],
+                worker_init_fn=worker_init_fn,
+                collate_fn=ds_iter_val['collate_fn'],
+                persistent_workers=False,
+                pin_memory=True,
+            )
+            iter_val = iter(val_loader)
             # Only process one batch for visualization
             data = next(iter_val)
             debug_dict: Dict[str, Any] = dict()

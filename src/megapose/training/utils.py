@@ -18,7 +18,7 @@ limitations under the License.
 # Standard Library
 import time
 from pathlib import Path
-from typing import Callable, Iterator, Optional
+from typing import TYPE_CHECKING, Callable, Iterator, List, Optional
 
 # Third Party
 import simplejson as json
@@ -32,6 +32,9 @@ from omegaconf import OmegaConf
 from megapose.training.training_config import TrainingConfig
 from megapose.utils.distributed import get_rank, get_world_size
 from megapose.utils.logging import get_logger
+
+if TYPE_CHECKING:
+    from megapose.models.pose_rigid import PosePredictor
 
 logger = get_logger(__name__)
 
@@ -105,6 +108,69 @@ def cast_raw_numpy_images_to_tensor(images):
     images = images.permute(0, 3, 1, 2).cuda().float()
     images[:, RGB_DIMS] /= 255  # normalize RGB channels to be in [0,1]
     return images
+
+
+def freeze_backbone_layers(
+    model: "PosePredictor",
+    unfreeze_layers: Optional[List[str]] = None,
+) -> None:
+    """
+    Freeze backbone layers for fine-tuning.
+    
+    Args:
+        model: PosePredictor model with a backbone attribute
+        unfreeze_layers: List of backbone layer names to keep unfrozen (e.g., ["layer4"]).
+                        If None, all backbone layers are frozen. Valid layer names depend
+                        on the backbone architecture (e.g., "conv1", "bn1", "layer1", "layer2", "layer3", "layer4").
+    
+    Examples:
+        # Freeze all backbone layers except layer4
+        freeze_backbone_layers(model, unfreeze_layers=["layer4"])
+        
+        # Freeze all backbone layers
+        freeze_backbone_layers(model, unfreeze_layers=None)
+        
+        # Freeze all except layer3 and layer4
+        freeze_backbone_layers(model, unfreeze_layers=["layer3", "layer4"])
+    """
+    backbone = model.backbone
+    
+    # Default layers to freeze (all backbone layers)
+    layers_to_freeze = ["conv1", "bn1", "layer1", "layer2", "layer3", "layer4"]
+    
+    # Remove layers that should be unfrozen
+    if unfreeze_layers is not None:
+        layers_to_freeze = [layer for layer in layers_to_freeze if layer not in unfreeze_layers]
+        logger.info(f"Unfreezing backbone layers: {unfreeze_layers}")
+    
+    # Freeze specified layers
+    frozen_count = 0
+    trainable_count = 0
+    for name, param in backbone.named_parameters():
+        # Check if this parameter belongs to a layer we want to freeze
+        should_freeze = any(name.startswith(layer_name + ".") or name == layer_name for layer_name in layers_to_freeze)
+        
+        if should_freeze:
+            param.requires_grad = False
+            frozen_count += param.numel()
+        else:
+            param.requires_grad = True
+            trainable_count += param.numel()
+    
+    # Always keep the head (pose_fc) trainable
+    if hasattr(model, 'pose_fc'):
+        for param in model.pose_fc.parameters():
+            param.requires_grad = True
+            trainable_count += param.numel()
+    
+    if hasattr(model, 'views_logits_head'):
+        for param in model.views_logits_head.parameters():
+            param.requires_grad = True
+            trainable_count += param.numel()
+    
+    logger.info(f"Frozen backbone parameters: {frozen_count:,}")
+    logger.info(f"Trainable parameters: {trainable_count:,}")
+    logger.info(f"Frozen layers: {layers_to_freeze}")
 
 
 def make_optimizer(

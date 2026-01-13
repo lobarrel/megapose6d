@@ -64,6 +64,11 @@ def deepim_boxes(rend_center_uv, obs_boxes, rend_boxes, lamb=1.4, im_size=(240, 
     ydist = ydists.max(dim=1)[0]
     width = torch.max(xdist, ydist * r) * 2 * lamb
     height = torch.max(xdist / r, ydist) * 2 * lamb
+    
+    # Cap width and height to image dimensions to prevent crops larger than the image
+    # This is especially important when the crop center is near image edges
+    width = torch.clamp(width, min=1.0, max=float(im_w))
+    height = torch.clamp(height, min=1.0, max=float(im_h))
 
     xc, yc = xc.squeeze(-1), yc.squeeze(-1)
     x1, y1, x2, y2 = xc - width / 2, yc - height / 2, xc + width / 2, yc + height / 2
@@ -107,11 +112,33 @@ def deepim_crops_robust(
         output_size = (h, w)
     uv = project_points_robust(O_vertices, K, TCO_pred)
     rend_boxes = boxes_from_uv(uv)
+    
+    # Clip bounding boxes to image bounds to prevent huge crop boxes when poses are wrong
+    # This handles cases where projected points are far outside the image
+    obs_boxes = obs_boxes.clone()
+    rend_boxes = rend_boxes.clone()
+    obs_boxes[:, [0, 2]] = torch.clamp(obs_boxes[:, [0, 2]], 0, w - 1)
+    obs_boxes[:, [1, 3]] = torch.clamp(obs_boxes[:, [1, 3]], 0, h - 1)
+    rend_boxes[:, [0, 2]] = torch.clamp(rend_boxes[:, [0, 2]], 0, w - 1)
+    rend_boxes[:, [1, 3]] = torch.clamp(rend_boxes[:, [1, 3]], 0, h - 1)
+    
+    # Ensure boxes are valid (x2 > x1, y2 > y1) after clamping
+    obs_boxes[:, 2] = torch.max(obs_boxes[:, 2], obs_boxes[:, 0] + 1)
+    obs_boxes[:, 3] = torch.max(obs_boxes[:, 3], obs_boxes[:, 1] + 1)
+    rend_boxes[:, 2] = torch.max(rend_boxes[:, 2], rend_boxes[:, 0] + 1)
+    rend_boxes[:, 3] = torch.max(rend_boxes[:, 3], rend_boxes[:, 1] + 1)
+    
     TCR = TCO_pred.clone()
     TCR[:, :3, -1] = tCR_in
     rend_center_uv = project_points_robust(torch.zeros(batch_size, 1, 3).to(device), K, TCR)
+    
+    # Clip rend_center_uv to image bounds as well to prevent extreme crop centers
+    rend_center_uv[..., 0, 0] = torch.clamp(rend_center_uv[..., 0, 0], 0, w - 1)
+    rend_center_uv[..., 0, 1] = torch.clamp(rend_center_uv[..., 0, 1], 0, h - 1)
+    
     # Pass output_size so crop box matches the aspect ratio it will be resized to
-    boxes = deepim_boxes(rend_center_uv, obs_boxes, rend_boxes, im_size=(h, w), lamb=lamb, clamp=False, output_size=output_size)
+    # Enable clamping as an additional safety measure
+    boxes = deepim_boxes(rend_center_uv, obs_boxes, rend_boxes, im_size=(h, w), lamb=lamb, clamp=True, output_size=output_size)
     boxes = torch.cat((torch.arange(batch_size).unsqueeze(1).to(device).float(), boxes), dim=1)
     crops = None
     if return_crops:

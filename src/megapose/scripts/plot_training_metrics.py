@@ -274,8 +274,8 @@ def make_plots(log_path: str, output_dir: Optional[str] = None) -> None:
 
 def main() -> None:
 
-    log_path = "local_data/experiments/coarse-space-dataset--539423/log.txt"
-    output_dir = "local_data/experiments/coarse-space-dataset--539423/plots"
+    log_path = "local_data/experiments/refiner-space-ft(textures)/log.txt"
+    output_dir = "local_data/experiments/refiner-space-ft(textures)/plots"
 
     make_plots(log_path, output_dir)
 

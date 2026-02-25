@@ -10,7 +10,7 @@ The pose score for one image is calculated as:
 
 import argparse
 from pathlib import Path
-from typing import Dict, Any
+from typing import Dict, Any, List, Optional, Tuple
 
 import numpy as np
 import torch
@@ -18,6 +18,8 @@ import pandas as pd
 from torch.utils.data import DataLoader
 import matplotlib.pyplot as plt
 import seaborn as sns
+from scipy.stats import gaussian_kde
+from scipy.signal import argrelextrema
 
 # MegaPose imports
 import megapose.utils.tensor_collection as tc
@@ -27,10 +29,12 @@ from megapose.evaluation.meters.utils import one_to_one_matching, angular_distan
 from megapose.lib3d.transform import Transform
 
 
-RESULTS_PATH = Path("local_data/results/pre-ft-2000/webdataset.space_dataset_test/gt+SO3_grid/results.pth.tar")
+RESULTS_PATH = Path("local_data/results/pre-pre/webdataset.space_dataset_test/gt+SO3_grid/results.pth.tar")
 DATASET_NAME = "webdataset.space_dataset_test"
 OUTPUT_DIR = RESULTS_PATH.parent / "pose_scores"
 EXCLUDE_ULYSSES = False
+REMOVE_OUTLIERS = True
+MAX_POSE_SCORE_THRESHOLD = 5.0  # Remove points with pose_score above this threshold
 
 
 def build_gt_data(
@@ -143,6 +147,23 @@ def match_predictions_to_gt(
         "pred": pred_matched,
         "gt": gt_matched,
     }
+
+
+def detect_outliers(
+    pose_scores: np.ndarray,
+    max_threshold: float,
+) -> np.ndarray:
+    """Detect outliers in pose scores by thresholding.
+    
+    Args:
+        pose_scores: Array of pose scores
+        max_threshold: Maximum allowed pose_score (points above this are outliers)
+    
+    Returns:
+        Boolean array where True indicates an outlier (pose_score > max_threshold)
+    """
+    outliers = pose_scores > max_threshold
+    return outliers
 
 
 def compute_pose_scores(
@@ -349,6 +370,8 @@ def plot_per_object_scores(df: pd.DataFrame, output_dir: Path):
     }).round(4)
     object_stats.columns = ['mean_pose_score', 'std_pose_score', 'count', 
                             'mean_position_score', 'mean_orientation_score']
+    print("\nPer-object performance statistics:")
+    print(object_stats.sort_values('mean_pose_score', ascending=True).to_string())
     # Sort by ascending (best/lowest first) for the bar plot
     object_stats_sorted = object_stats.sort_values('mean_pose_score', ascending=True)
     
@@ -410,8 +433,8 @@ def plot_per_object_scores(df: pd.DataFrame, output_dir: Path):
     ax.set_yticks(x_pos)
     ax.set_yticklabels(labels_sorted_best_first)
     ax.set_xlabel('Mean Score', fontsize=12)
-    ax.set_ylabel('Object Label', fontsize=12)
-    ax.set_title('Mean Scores per Object', fontsize=14, fontweight='bold')
+    ax.set_ylabel('Target Label', fontsize=12)
+    ax.set_title('Mean Scores per Target', fontsize=14, fontweight='bold')
     ax.legend(fontsize=10, loc='lower right')
     ax.grid(True, alpha=0.3, axis='x')
     
@@ -425,6 +448,309 @@ def plot_per_object_scores(df: pd.DataFrame, output_dir: Path):
     output_path = output_dir / "04_mean_scores_per_object.png"
     plt.savefig(output_path, dpi=300, bbox_inches='tight')
     plt.close()
+
+
+def analyze_orientation_concentration(
+    orientation_scores_rad: np.ndarray,
+    interval_half_width_deg: float = 5.0,
+    kde_n_points: int = 1000,
+    output_dir: Optional[Path] = None,
+    labels: Optional[np.ndarray] = None,
+) -> Dict[str, Any]:
+    """Analyse where orientation-score samples concentrate.
+
+    The function converts orientation scores from radians to degrees,
+    estimates the probability density via Gaussian KDE, locates the
+    dominant peak(s) (local maxima), defines an interval of
+    ``[peak - half_width, peak + half_width]`` around each peak, and
+    reports the percentage of samples that fall inside each interval.
+
+    Args:
+        orientation_scores_rad: 1-D array of orientation scores in **radians**.
+        interval_half_width_deg: Half-width (in degrees) of the interval
+            centred on each detected peak.  Default 5.0 degrees.
+        kde_n_points: Number of evenly-spaced evaluation points for the KDE.
+        output_dir: If given, a diagnostic plot is saved here.
+        labels: Optional per-sample object labels (same length as
+            ``orientation_scores_rad``).  When supplied the analysis is
+            repeated per-object on a separate subplot.
+
+    Returns:
+        Dictionary with:
+        - ``'orientation_scores_deg'``: scores converted to degrees.
+        - ``'peaks'``: list of dicts, one per detected peak, each with
+          ``'peak_deg'``, ``'interval'`` (lo, hi) in degrees, and
+          ``'pct_in_interval'`` (percentage of samples inside).
+        - ``'global_summary'``: string suitable for printing.
+        - ``'per_object'`` (only when *labels* is not None): dict mapping
+          each label to its own list-of-peak dicts.
+    """
+    # --- Convert to degrees ---------------------------------------------------
+    orientation_deg = np.rad2deg(orientation_scores_rad)
+
+    # --- Fit KDE and locate peaks --------------------------------------------
+    peaks_info = _find_peaks_kde(
+        orientation_deg,
+        half_width=interval_half_width_deg,
+        n_points=kde_n_points,
+    )
+
+    # --- Build summary string -------------------------------------------------
+    lines: List[str] = []
+    lines.append("Orientation-score concentration analysis")
+    lines.append("=" * 55)
+    lines.append(f"  Total samples : {len(orientation_deg)}")
+    lines.append(f"  Mean           : {orientation_deg.mean():.2f} deg")
+    lines.append(f"  Median         : {np.median(orientation_deg):.2f} deg")
+    lines.append(f"  Std            : {orientation_deg.std():.2f} deg")
+    lines.append(f"  Min / Max      : {orientation_deg.min():.2f} / {orientation_deg.max():.2f} deg")
+    lines.append("")
+    for i, pk in enumerate(peaks_info):
+        lines.append(f"  Peak {i + 1}: {pk['peak_deg']:.2f} deg")
+        lines.append(
+            f"    Interval  : [{pk['interval'][0]:.2f}, {pk['interval'][1]:.2f}] deg"
+        )
+        lines.append(
+            f"    Samples in interval : {pk['count_in_interval']} / {len(orientation_deg)}"
+            f"  ({pk['pct_in_interval']:.1f}%)"
+        )
+    global_summary = "\n".join(lines)
+
+    # --- Per-object breakdown (optional) -------------------------------------
+    per_object: Optional[Dict[str, List[Dict[str, Any]]]] = None
+    if labels is not None:
+        per_object = {}
+        unique_labels = np.unique(labels)
+        for lbl in unique_labels:
+            mask = labels == lbl
+            obj_deg = orientation_deg[mask]
+            per_object[str(lbl)] = _find_peaks_kde(
+                obj_deg,
+                half_width=interval_half_width_deg,
+                n_points=kde_n_points,
+            )
+
+    # --- Diagnostic plot (optional) ------------------------------------------
+    if output_dir is not None:
+        _plot_orientation_concentration(
+            orientation_deg,
+            peaks_info,
+            interval_half_width_deg,
+            output_dir,
+            labels=labels,
+            per_object=per_object,
+        )
+
+    return {
+        "orientation_scores_deg": orientation_deg,
+        "peaks": peaks_info,
+        "global_summary": global_summary,
+        "per_object": per_object,
+    }
+
+
+# ---------------------------------------------------------------------------
+#  Internal helpers
+# ---------------------------------------------------------------------------
+
+def _find_peaks_kde(
+    values: np.ndarray,
+    half_width: float,
+    n_points: int = 1000,
+    min_prominence: float = 0.05,
+) -> List[Dict[str, Any]]:
+    """Locate peaks of a KDE fit and compute interval statistics.
+
+    Args:
+        values: 1-D array of sample values (in degrees).
+        half_width: Half-width of the interval around each peak.
+        n_points: Number of evaluation points for the KDE.
+        min_prominence: Peaks whose density is below
+            ``min_prominence * max_density`` are discarded.
+
+    Returns:
+        List of dicts sorted by density (strongest peak first), each
+        containing ``peak_deg``, ``interval``, ``count_in_interval``,
+        and ``pct_in_interval``.
+    """
+    if len(values) < 2:
+        return []
+
+    # Fit KDE
+    kde = gaussian_kde(values, bw_method="scott")
+    x_grid = np.linspace(values.min() - 1.0, values.max() + 1.0, n_points)
+    density = kde(x_grid)
+
+    # Find local maxima
+    # order=max(1,...) ensures we look at least 1 neighbour on each side
+    order = max(1, n_points // 50)
+    local_max_idx = argrelextrema(density, np.greater, order=order)[0]
+
+    # Always consider the global maximum (may be at the boundary)
+    global_max_idx = int(np.argmax(density))
+    if global_max_idx not in local_max_idx:
+        local_max_idx = np.append(local_max_idx, global_max_idx)
+
+    # Filter by prominence
+    max_density = density.max()
+    local_max_idx = local_max_idx[density[local_max_idx] >= min_prominence * max_density]
+
+    # Sort peaks by density (strongest first)
+    local_max_idx = local_max_idx[np.argsort(-density[local_max_idx])]
+
+    # Build result list
+    results: List[Dict[str, Any]] = []
+    for idx in local_max_idx:
+        peak_val = float(x_grid[idx])
+        lo = peak_val - half_width
+        hi = peak_val + half_width
+        in_interval = np.sum((values >= lo) & (values <= hi))
+        pct = 100.0 * in_interval / len(values)
+        results.append(
+            {
+                "peak_deg": peak_val,
+                "peak_density": float(density[idx]),
+                "interval": (lo, hi),
+                "count_in_interval": int(in_interval),
+                "pct_in_interval": float(pct),
+            }
+        )
+
+    return results
+
+
+def _plot_orientation_concentration(
+    orientation_deg: np.ndarray,
+    peaks_info: List[Dict[str, Any]],
+    half_width: float,
+    output_dir: Path,
+    labels: Optional[np.ndarray] = None,
+    per_object: Optional[Dict[str, List[Dict[str, Any]]]] = None,
+):
+    """Save a diagnostic plot showing the KDE, detected peaks, and intervals."""
+    output_dir.mkdir(parents=True, exist_ok=True)
+    sns.set_style("whitegrid")
+
+    # --- Global plot ----------------------------------------------------------
+    fig, ax = plt.subplots(figsize=(13, 7))
+
+    # KDE curve
+    kde = gaussian_kde(orientation_deg, bw_method="scott")
+    x_grid = np.linspace(
+        max(0, orientation_deg.min() - 2), orientation_deg.max() + 2, 500
+    )
+    density = kde(x_grid)
+    ax.plot(x_grid, density, color="steelblue", linewidth=2.5, label="KDE")
+    ax.fill_between(x_grid, density, alpha=0.20, color="steelblue")
+
+    # Histogram (light, behind KDE)
+    ax.hist(
+        orientation_deg,
+        bins="auto",
+        density=True,
+        color="lightgrey",
+        edgecolor="white",
+        alpha=0.50,
+        label="Histogram",
+    )
+
+    # Shade intervals and mark peaks
+    palette = plt.cm.Set1.colors  # type: ignore[attr-defined]
+    for i, pk in enumerate(peaks_info):
+        colour = palette[i % len(palette)]
+        lo, hi = pk["interval"]
+        ax.axvspan(lo, hi, alpha=0.18, color=colour)
+        ax.axvline(
+            pk["peak_deg"],
+            color=colour,
+            linestyle="--",
+            linewidth=2,
+            label=(
+                f"Peak {i + 1}: {pk['peak_deg']:.1f} deg  "
+                f"[{lo:.1f}, {hi:.1f}] "
+                f"({pk['pct_in_interval']:.1f}%)"
+            ),
+        )
+
+    ax.set_xlabel("Orientation Score (degrees)", fontsize=12)
+    ax.set_ylabel("Density", fontsize=12)
+    ax.set_title(
+        "Orientation Score Concentration Analysis", fontsize=14, fontweight="bold"
+    )
+    ax.legend(fontsize=9, framealpha=0.9, loc="best")
+    ax.grid(True, alpha=0.3)
+    plt.tight_layout()
+    fig.savefig(
+        output_dir / "05_orientation_score_concentration.png",
+        dpi=300,
+        bbox_inches="tight",
+    )
+    plt.close(fig)
+
+    # --- Per-object subplot grid (if labels provided) -------------------------
+    if labels is not None and per_object is not None:
+        unique_labels = sorted(per_object.keys())
+        n_objs = len(unique_labels)
+        ncols = min(3, n_objs)
+        nrows = int(np.ceil(n_objs / ncols))
+        fig, axes = plt.subplots(
+            nrows, ncols, figsize=(6 * ncols, 5 * nrows), squeeze=False
+        )
+
+        for idx, lbl in enumerate(unique_labels):
+            row, col = divmod(idx, ncols)
+            ax = axes[row][col]
+            obj_deg = orientation_deg[labels == lbl]
+            if len(obj_deg) < 2:
+                ax.set_title(f"{lbl} (n={len(obj_deg)})")
+                continue
+            obj_kde = gaussian_kde(obj_deg, bw_method="scott")
+            xg = np.linspace(
+                max(0, obj_deg.min() - 2), obj_deg.max() + 2, 300
+            )
+            ax.plot(xg, obj_kde(xg), color="steelblue", linewidth=2)
+            ax.fill_between(xg, obj_kde(xg), alpha=0.2, color="steelblue")
+            ax.hist(
+                obj_deg,
+                bins="auto",
+                density=True,
+                color="lightgrey",
+                edgecolor="white",
+                alpha=0.4,
+            )
+            for j, pk in enumerate(per_object[lbl]):
+                colour = palette[j % len(palette)]
+                lo, hi = pk["interval"]
+                ax.axvspan(lo, hi, alpha=0.15, color=colour)
+                ax.axvline(pk["peak_deg"], color=colour, linestyle="--", linewidth=1.5)
+            title = f"{lbl} (n={len(obj_deg)})"
+            obj_peaks = per_object[lbl]
+            if obj_peaks:
+                pk0 = obj_peaks[0]
+                title += f"\nP1={pk0['peak_deg']:.1f}°  {pk0['pct_in_interval']:.1f}%"
+            if len(obj_peaks) >= 2:
+                pk1 = obj_peaks[1]
+                title += f"  |  P2={pk1['peak_deg']:.1f}°  {pk1['pct_in_interval']:.1f}%"
+            ax.set_title(title, fontsize=10)
+            ax.set_xlabel("Orientation (deg)", fontsize=9)
+            ax.set_ylabel("Density", fontsize=9)
+            ax.grid(True, alpha=0.3)
+
+        # Hide unused subplots
+        for idx in range(n_objs, nrows * ncols):
+            row, col = divmod(idx, ncols)
+            axes[row][col].set_visible(False)
+
+        plt.suptitle(
+            "Per-Object Orientation Concentration", fontsize=14, fontweight="bold", y=1.01
+        )
+        plt.tight_layout()
+        fig.savefig(
+            output_dir / "06_orientation_concentration_per_object.png",
+            dpi=300,
+            bbox_inches="tight",
+        )
+        plt.close(fig)
 
 
 def main():
@@ -460,13 +786,43 @@ def main():
         
         print(f"  Samples after filtering: {len(pred_matched)}")
 
-    # 4) Compute pose scores
-    print("Computing pose scores...")
+    # 4) Compute initial pose scores to detect outliers
+    print("Computing initial pose scores for outlier detection...")
+    initial_results = compute_pose_scores(pred_matched, gt_matched)
+    
+    # 5) Detect and remove outliers if enabled
+    if REMOVE_OUTLIERS:
+        print(f"\nDetecting outliers (removing points with pose_score > {MAX_POSE_SCORE_THRESHOLD})...")
+        outlier_mask = detect_outliers(
+            initial_results['pose_scores'],
+            max_threshold=MAX_POSE_SCORE_THRESHOLD
+        )
+        n_outliers = outlier_mask.sum()
+        n_total = len(outlier_mask)
+        
+        if n_outliers > 0:
+            print(f"  Found {n_outliers} outliers out of {n_total} samples ({100*n_outliers/n_total:.2f}%)")
+            
+            # Get indices of non-outliers
+            keep_indices = np.where(~outlier_mask)[0]
+            
+            # Filter both pred and gt using the indices
+            pred_matched = pred_matched[keep_indices]
+            gt_matched = gt_matched[keep_indices]
+            
+            print(f"  Removed {n_outliers} outliers, {len(keep_indices)} samples remaining")
+        else:
+            print(f"  No outliers detected")
+    
+    # 6) Compute final pose scores (on filtered data if outliers were removed)
+    print("\nComputing final pose scores...")
     results = compute_pose_scores(pred_matched, gt_matched)
 
-    # 5) Print results
+    # 7) Print results
     print("\n" + "=" * 60)
     print("POSE EVALUATION SCORES")
+    if REMOVE_OUTLIERS:
+        print("(Outliers removed)")
     print("=" * 60)
     print(f"\nTotal Score (average pose score): {results['total_score']:.6f}")
     print(f"\nPer-image Statistics:")
@@ -480,9 +836,11 @@ def main():
     print(f"\nSample per-image scores:")
     print(results['df'].head(10).to_string(index=False))
 
-    # 6) Generate plots
+    # 8) Generate plots
     print("\n" + "=" * 60)
     print("GENERATING PLOTS")
+    if REMOVE_OUTLIERS:
+        print("(Outliers excluded from plots)")
     print("=" * 60)
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     
@@ -492,7 +850,36 @@ def main():
     # Plot per-object scores
     plot_per_object_scores(results['df'], OUTPUT_DIR)
     
-    # 7) Save results to disk
+    # 8b) Orientation-score concentration analysis
+    print("\n" + "=" * 60)
+    print("ORIENTATION SCORE CONCENTRATION ANALYSIS")
+    print("=" * 60)
+    conc = analyze_orientation_concentration(
+        orientation_scores_rad=results['orientation_scores'],
+        interval_half_width_deg=5.0,
+        output_dir=OUTPUT_DIR,
+        labels=np.asarray(results['df']['label'].values),
+    )
+    print(conc['global_summary'])
+    if conc['per_object'] is not None:
+        print("\n  Per-object peak breakdown:")
+        print(f"  {'Object':>20s}   {'Peak 1 (deg)':>14s}  {'% in P1':>8s}   {'Peak 2 (deg)':>14s}  {'% in P2':>8s}")
+        print(f"  {'-'*20}   {'-'*14}  {'-'*8}   {'-'*14}  {'-'*8}")
+        for lbl, pks in sorted(conc['per_object'].items()):
+            pk1_str = pk1_pct = pk2_str = pk2_pct = "—"
+            if len(pks) >= 1:
+                pk0 = pks[0]
+                pk1_str = f"{pk0['peak_deg']:.1f}"
+                pk1_pct = f"{pk0['pct_in_interval']:.1f}%"
+            if len(pks) >= 2:
+                pk1_obj = pks[1]
+                pk2_str = f"{pk1_obj['peak_deg']:.1f}"
+                pk2_pct = f"{pk1_obj['pct_in_interval']:.1f}%"
+            print(
+                f"  {lbl:>20s}   {pk1_str:>14s}  {pk1_pct:>8s}   {pk2_str:>14s}  {pk2_pct:>8s}"
+            )
+
+    # 9) Save results to disk
     print("\n" + "=" * 60)
     print("SAVING RESULTS")
     print("=" * 60)

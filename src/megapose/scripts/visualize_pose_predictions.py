@@ -13,12 +13,18 @@ import megapose.datasets.datasets_cfg
 # CONFIGURATION
 VISUALIZE = True
 VISUALIZE_COARSE = False
-VISUALIZE_GT = True
+VISUALIZE_GT = False
 NUM_OF_FRAMES = 20  # Number of frames to visualize (None to visualize all)
-RESULTS_PATH = Path("local_data/results/pre-ft-2000/webdataset.space_dataset_test/gt+SO3_grid/results.pth.tar")
+
+RESULTS_PATH = Path("local_data/results/pre-pre/webdataset.space_dataset_test/gt+SO3_grid/results.pth.tar")
 DATASET_NAME = "webdataset.space_dataset_test"
 OBJ_DS_NAME = "esa_meshes_test"
-OUTPUT_DIR = RESULTS_PATH.parent / "pose_visualizations_gt"
+
+# RESULTS_PATH = Path("local_data/results/h2a_tele_1_textures/results.pth.tar")
+# DATASET_NAME = "webdataset.h2a_dataset_tele_1"
+# OBJ_DS_NAME = "h2a_mesh"
+
+OUTPUT_DIR = RESULTS_PATH.parent / "pose_visualizations"
 
 
 def draw_axes_on_image(image, M_ext, K, axis_length=5, axis_colors=None):
@@ -64,9 +70,9 @@ def draw_axes_on_image(image, M_ext, K, axis_length=5, axis_colors=None):
     if axis_colors is None:
         # X axis in red, Y in green, Z in blue
         axis_colors = {
-            "x": (0, 0, 255),
+            "x": (255, 0, 0),
             "y": (0, 255, 0),
-            "z": (255, 0, 0),
+            "z": (0, 0, 255),
         }
 
     # Draw axes lines (thickness=3)
@@ -323,9 +329,9 @@ def visualize_predictions(final_predictions, dataset_name, obj_ds_name, output_d
                 try:
                     # GT pose axes in purple/pink colors
                     gt_axis_colors = {
-                        "x": (255, 0, 255),   # magenta
-                        "y": (255, 192, 203), # pink
-                        "z": (128, 0, 128),   # purple
+                        "x": (255, 135, 0),
+                        "y": (135, 255, 135), 
+                        "z": (0, 135, 255), 
                     }
                     rgb_with_vis = draw_axes_on_image(
                         rgb_with_vis, gt_pose_np, K, axis_length=5, axis_colors=gt_axis_colors

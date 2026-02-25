@@ -21,3 +21,6 @@ my-notebooks/
 tmp/
 *tmp/
 tests.sh
+
+create_webdataset/
+h2a/

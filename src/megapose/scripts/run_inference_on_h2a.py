@@ -8,6 +8,7 @@ and saves predictions in the same format used by the full evaluation pipeline.
 # Standard Library
 import os
 from collections import defaultdict
+from time import perf_counter
 from pathlib import Path
 from typing import Dict
 
@@ -30,7 +31,7 @@ from megapose.utils.tensor_collection import concatenate
 logger = get_logger(__name__)
 
 # Debug saving configuration (matching prediction_runner.py)
-DEBUG_SAVE_COARSE = True
+DEBUG_SAVE_COARSE = False
 DEBUG_MAX_FRAMES = 5
 
 
@@ -74,6 +75,10 @@ def main():
 
     # Collect predictions
     predictions_list = defaultdict(list)
+
+    # Track timing statistics across processed frames
+    timing_stats = defaultdict(float)
+    n_timed_frames = 0
     
     # Counter for debug frames saved
     debug_saved_frames = 0
@@ -109,12 +114,31 @@ def main():
             # Run inference pipeline with debug data enabled
             inference_params = model_info["inference_parameters"].copy()
             inference_params["return_debug_data"] = DEBUG_SAVE_COARSE
-            
+
+            # Synchronize for accurate end-to-end GPU latency measurement
+            torch.cuda.synchronize()
+            frame_start = perf_counter()
             preds, extra_data = pose_estimator.run_inference_pipeline(
                 observation,
                 detections=detections,
                 **inference_params
             )
+            torch.cuda.synchronize()
+            frame_elapsed = perf_counter() - frame_start
+
+            # Accumulate timing data (seconds)
+            timing_stats["total_wall"] += frame_elapsed
+            timing_stats["total_pipeline"] += float(extra_data.get("time", 0.0))
+
+            coarse_data = extra_data.get("coarse", {}).get("data")
+            if coarse_data is not None:
+                timing_stats["coarse"] += float(coarse_data.get("time", 0.0))
+
+            refiner_data = extra_data.get("refiner", {}).get("data")
+            if refiner_data is not None:
+                timing_stats["refiner"] += float(refiner_data.get("time", 0.0))
+
+            n_timed_frames += 1
             
             # Save coarse debug images (input crops and renders) if enabled
             # Only save the top-K hypotheses selected by the coarse estimator
@@ -255,6 +279,21 @@ def main():
     
     logger.info(f"Inference completed! Predictions saved to: {save_dir}")
     logger.info(f"Available prediction keys: {list(predictions.keys())}")
+
+    if n_timed_frames > 0:
+        total_wall_ms = 1000.0 * timing_stats["total_wall"] / n_timed_frames
+        total_pipeline_ms = 1000.0 * timing_stats["total_pipeline"] / n_timed_frames
+        coarse_ms = 1000.0 * timing_stats["coarse"] / n_timed_frames
+        refiner_ms = 1000.0 * timing_stats["refiner"] / n_timed_frames
+
+        logger.info("----- Latency summary (average per processed frame) -----")
+        logger.info(f"Frames timed: {n_timed_frames}")
+        logger.info(f"Total wall-clock latency: {total_wall_ms:.2f} ms")
+        logger.info(f"Total pipeline latency:   {total_pipeline_ms:.2f} ms")
+        logger.info(f"Coarse estimator latency: {coarse_ms:.2f} ms")
+        logger.info(f"Refiner latency:          {refiner_ms:.2f} ms")
+    else:
+        logger.warning("No frames were processed; latency summary is unavailable.")
 
 
 if __name__ == "__main__":

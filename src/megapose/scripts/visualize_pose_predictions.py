@@ -13,12 +13,12 @@ import megapose.datasets.datasets_cfg
 # CONFIGURATION
 VISUALIZE = True
 VISUALIZE_COARSE = False
-VISUALIZE_GT = False
+VISUALIZE_GT = True
 NUM_OF_FRAMES = 20  # Number of frames to visualize (None to visualize all)
 
-RESULTS_PATH = Path("local_data/results/pre-pre/webdataset.space_dataset_test/gt+SO3_grid/results.pth.tar")
-DATASET_NAME = "webdataset.space_dataset_test"
-OBJ_DS_NAME = "esa_meshes_test"
+RESULTS_PATH = Path("local_data/results/multi_spacecraft_eval/webdataset.multi_spacecraft_test/gt+SO3_grid/results.pth.tar")
+DATASET_NAME = "webdataset.multi_spacecraft_test"
+OBJ_DS_NAME = "multi_spacecraft_meshes"
 
 # RESULTS_PATH = Path("local_data/results/h2a_tele_1_textures/results.pth.tar")
 # DATASET_NAME = "webdataset.h2a_dataset_tele_1"

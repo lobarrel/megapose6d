@@ -377,6 +377,70 @@ def make_object_dataset(ds_name: str) -> RigidObjectDataset:
             assert mesh_path is not None, f"No mesh found for {obj_dir}"
             objects.append(RigidObject(label=obj_dir.name, mesh_path=mesh_path, mesh_units="m"))
         ds = RigidObjectDataset(objects)
+
+    elif ds_name == "spe3r_meshes_test":
+        ds_dir = LOCAL_DATA_DIR / "spe3r_meshes_test"
+        objects = []
+        for obj_dir in ds_dir.iterdir():
+            if not obj_dir.is_dir():
+                continue
+            # find a mesh file
+            mesh_path = None
+            for fn in obj_dir.iterdir():
+                if fn.suffix.lower() in {".obj", ".ply", ".bam"}:
+                    mesh_path = fn
+                    break
+            assert mesh_path is not None, f"No mesh found for {obj_dir}"
+            objects.append(RigidObject(label=obj_dir.name, mesh_path=mesh_path, mesh_units="m"))
+        ds = RigidObjectDataset(objects)
+
+    elif ds_name == "speed_mesh":
+        ds_dir = LOCAL_DATA_DIR / "speed_mesh"
+        objects = []
+        for obj_dir in ds_dir.iterdir():
+            if not obj_dir.is_dir():
+                continue
+            # find a mesh file
+            mesh_path = None
+            for fn in obj_dir.iterdir():
+                if fn.suffix.lower() in {".obj", ".ply", ".bam"}:
+                    mesh_path = fn
+                    break
+            assert mesh_path is not None, f"No mesh found for {obj_dir}"
+            objects.append(RigidObject(label=obj_dir.name, mesh_path=mesh_path, mesh_units="m"))
+        ds = RigidObjectDataset(objects)
+
+    elif ds_name == "multi_spacecraft_meshes_test":
+        ds_dir = LOCAL_DATA_DIR / "multi_spacecraft_meshes_test"
+        objects = []
+        for obj_dir in ds_dir.iterdir():
+            if not obj_dir.is_dir():
+                continue
+            # find a mesh file
+            mesh_path = None
+            for fn in obj_dir.iterdir():
+                if fn.suffix.lower() in {".obj", ".ply", ".bam"}:
+                    mesh_path = fn
+                    break
+            assert mesh_path is not None, f"No mesh found for {obj_dir}"
+            objects.append(RigidObject(label=obj_dir.name, mesh_path=mesh_path, mesh_units="m"))
+        ds = RigidObjectDataset(objects)
+    
+    elif ds_name == "multi_spacecraft_meshes_train":
+        ds_dir = LOCAL_DATA_DIR / "multi_spacecraft_meshes_train"
+        objects = []
+        for obj_dir in ds_dir.iterdir():
+            if not obj_dir.is_dir():
+                continue
+            # find a mesh file
+            mesh_path = None
+            for fn in obj_dir.iterdir():
+                if fn.suffix.lower() in {".obj", ".ply", ".bam"}:
+                    mesh_path = fn
+                    break
+            assert mesh_path is not None, f"No mesh found for {obj_dir}"
+            objects.append(RigidObject(label=obj_dir.name, mesh_path=mesh_path, mesh_units="m"))
+        ds = RigidObjectDataset(objects)
     else:
         raise ValueError(ds_name)
     return ds
@@ -458,6 +522,16 @@ def get_obj_ds_info(ds_name: str) -> Tuple[Optional[str], str]:
         obj_ds_name = "h2a_mesh"
     elif ds_name == "webdataset.h2a_dataset_tele_2":
         obj_ds_name = "h2a_mesh"
+    elif ds_name == "webdataset.spe3r_dataset_test":
+        obj_ds_name = "spe3r_meshes_test"
+    elif ds_name == "webdataset.speed_lightbox":
+        obj_ds_name = "speed_mesh"
+    elif ds_name == "webdataset.speed_sunlamp":
+        obj_ds_name = "speed_mesh"
+    elif ds_name == "webdataset.multi_spacecraft_test":
+        obj_ds_name = "multi_spacecraft_meshes_test"
+    elif ds_name == "webdataset.multi_spacecraft_train":
+        obj_ds_name = "multi_spacecraft_meshes_train"
     elif "modelnet." in ds_name:
         category = ds_name.split(".")[1]
         obj_ds_name = f"modelnet.{category}.test.rescaled"

@@ -29,10 +29,10 @@ from megapose.evaluation.meters.utils import one_to_one_matching, angular_distan
 from megapose.lib3d.transform import Transform
 
 
-RESULTS_PATH = Path("local_data/results/pre-pre/webdataset.space_dataset_test/gt+SO3_grid/results.pth.tar")
-DATASET_NAME = "webdataset.space_dataset_test"
+RESULTS_PATH = Path("local_data/results/multi_spacecraft_eval/webdataset.multi_spacecraft_test/gt+SO3_grid/results.pth.tar")
+DATASET_NAME = "webdataset.multi_spacecraft_test"
 OUTPUT_DIR = RESULTS_PATH.parent / "pose_scores"
-EXCLUDE_ULYSSES = False
+EXCLUDE_CLUSTER_POLAR = True
 REMOVE_OUTLIERS = True
 MAX_POSE_SCORE_THRESHOLD = 5.0  # Remove points with pose_score above this threshold
 
@@ -767,17 +767,17 @@ def main():
     pred_matched = matched["pred"]
     gt_matched = matched["gt"]
 
-    if EXCLUDE_ULYSSES:
-        # Filter out samples with label "ULYSSES"
-        print(f"Filtering out samples with label 'ULYSSES'...")
+    if EXCLUDE_CLUSTER_POLAR:
+        # Filter out samples with label "cluster_ii_fm5" and "polar"
+        print(f"Filtering out samples with label 'cluster_ii_fm5' and 'polar'...")
         print(f"  Samples before filtering: {len(pred_matched)}")
         
-        # Create mask to exclude ULYSSES
-        include_mask = pred_matched.infos["label"].astype(str) != "ULYSSES"
+        # Create mask to exclude cluster_ii_fm5 and polar
+        include_mask = ~(pred_matched.infos["label"].astype(str).isin(["cluster_ii_fm5", "polar"]))
         n_excluded = (~include_mask).sum()
         
         if n_excluded > 0:
-            print(f"  Excluding {n_excluded} samples with label 'ULYSSES'")
+            print(f"  Excluding {n_excluded} samples with label 'cluster_ii_fm5' and 'polar'")
             # Convert boolean mask to integer indices
             include_indices = np.where(include_mask)[0]
             # Filter both pred and gt using the indices

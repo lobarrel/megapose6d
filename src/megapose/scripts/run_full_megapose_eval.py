@@ -204,9 +204,9 @@ if __name__ == "__main__":
         detector_run_id=None,
         coarse_run_id="coarse-rgb-906902141",
         refiner_run_id="refiner-rgb-653307694",
-        save_dir=RESULTS_DIR / "space_dataset_test_eval",
-        ds_name="webdataset.space_dataset_test",
-        result_id="space_dataset_test_eval",
+        save_dir=RESULTS_DIR / "multi_spacecraft_eval",
+        ds_name="webdataset.multi_spacecraft_test",
+        result_id="multi_spacecraft_eval",
         inference=InferenceConfig(
             detection_type="gt",
             coarse_estimation_type="SO3_grid",
@@ -216,7 +216,7 @@ if __name__ == "__main__":
             n_cpus=int(os.environ.get("N_CPUS", 10)),
             n_gpus=int(os.environ.get("WORLD_SIZE", 1)),
         ),
-        n_frames=10,
+        n_frames=None,
     )
 
     results = run_eval(cfg)

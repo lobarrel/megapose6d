@@ -209,6 +209,9 @@ def load_scene_ds_obs(
     assert isinstance(sample["infos.json"], bytes)
 
     rgb = np.array(imageio.imread(io.BytesIO(sample["rgb.png"])))
+    if rgb.ndim == 2:
+        # Grayscale images (e.g. SPEED lightbox): expand to fake RGB
+        rgb = np.repeat(rgb[..., None], 3, axis=-1)
 
     # Segmentation is optional: only load if present
     segmentation = None

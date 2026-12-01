@@ -148,6 +148,39 @@ def train_on_space_dataset(cfg: TrainingConfig) -> TrainingConfig:
     return cfg
 
 
+def train_on_multi_spacecraft(cfg: TrainingConfig) -> TrainingConfig:
+    train_meshes = "multi_spacecraft_meshes_train"
+    cfg.input_resize = (960, 960)
+    cfg.train_datasets.append(
+        DatasetConfig(
+            ds_name="webdataset.multi_spacecraft_train",
+            mesh_obj_ds_name=train_meshes,
+            renderer_obj_ds_name=train_meshes,
+        )
+    )
+    cfg.val_datasets.append(
+        DatasetConfig(
+            ds_name="webdataset.multi_spacecraft_val",
+            mesh_obj_ds_name=train_meshes,
+            renderer_obj_ds_name=train_meshes,
+        )
+    )
+    cfg.n_symmetries_batch = 1
+    cfg.run_id_pretrain = "refiner-rgb-653307694"
+    cfg.pretrain_checkpoint = "checkpoint.pth.tar"
+    cfg.freeze_backbone = True
+    cfg.unfreeze_backbone_layers = None
+    cfg.batch_size = 8
+    cfg.epoch_size = 7200
+    cfg.n_epochs = 100
+    cfg.val_epoch_interval = 5
+    cfg.save_epoch_interval = 5
+    cfg.lr = 5e-5
+    cfg.n_epochs_warmup = 5
+    cfg.add_iteration_epoch_interval = None
+    return cfg
+
+
 def make_refiner_cfg(cfg: TrainingConfig) -> TrainingConfig:
     cfg.hypotheses_init_method = "refiner_gt+noise"
     cfg.n_hypotheses = 1
@@ -299,6 +332,10 @@ def update_cfg_with_config_id(cfg: TrainingConfig, config_id: str) -> TrainingCo
     elif config_id == "refiner-space":
         cfg = make_refiner_cfg(cfg)
         cfg = train_on_space_dataset(cfg)
+
+    elif config_id == "refiner-multi-spacecraft":
+        cfg = make_refiner_cfg(cfg)
+        cfg = train_on_multi_spacecraft(cfg)
     
     elif config_id == "coarse-space":
         cfg = make_coarse_cfg(cfg)

@@ -55,6 +55,7 @@ from megapose.training.utils import (
     freeze_backbone_layers,
     make_lr_ratio_function,
     make_optimizer,
+    set_frozen_backbone_layers_eval,
     write_logs,
 )
 from megapose.utils.distributed import (
@@ -276,7 +277,7 @@ def train_megapose(cfg: TrainingConfig) -> None:
     model = create_model_pose(cfg=cfg, renderer=renderer, mesh_db=mesh_db).cuda()
 
     if cfg.run_id_pretrain is not None:
-        pretrain_path = EXP_DIR / cfg.run_id_pretrain / "checkpoint.pth.tar"
+        pretrain_path = EXP_DIR / cfg.run_id_pretrain / cfg.pretrain_checkpoint
         pretrain_ckpt = torch.load(pretrain_path)["state_dict"]
         
         # Apply compatibility transformations for older model formats
@@ -354,6 +355,11 @@ def train_megapose(cfg: TrainingConfig) -> None:
             meters = meters_train
             set_seed(epoch * get_rank() + get_rank())
             model.train()
+            if cfg.freeze_backbone:
+                set_frozen_backbone_layers_eval(
+                    model.module,
+                    unfreeze_layers=cfg.unfreeze_backbone_layers,
+                )
             # Write one JSON line per training step (rank 0 only)
             loss_log_path = None
             if get_rank() == 0 and cfg.save_dir is not None:

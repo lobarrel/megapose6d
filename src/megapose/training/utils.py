@@ -40,6 +40,7 @@ logger = get_logger(__name__)
 
 RGB_DIMS = [0, 1, 2]
 DEPTH_DIMS = [3]
+BACKBONE_LAYER_NAMES = ("conv1", "bn1", "layer1", "layer2", "layer3", "layer4")
 
 
 def cast(obj: torch.Tensor) -> torch.Tensor:
@@ -136,7 +137,7 @@ def freeze_backbone_layers(
     backbone = model.backbone
     
     # Default layers to freeze (all backbone layers)
-    layers_to_freeze = ["conv1", "bn1", "layer1", "layer2", "layer3", "layer4"]
+    layers_to_freeze = list(BACKBONE_LAYER_NAMES)
     
     # Remove layers that should be unfrozen
     if unfreeze_layers is not None:
@@ -171,6 +172,19 @@ def freeze_backbone_layers(
     logger.info(f"Frozen backbone parameters: {frozen_count:,}")
     logger.info(f"Trainable parameters: {trainable_count:,}")
     logger.info(f"Frozen layers: {layers_to_freeze}")
+
+
+def set_frozen_backbone_layers_eval(
+    model: "PosePredictor",
+    unfreeze_layers: Optional[List[str]] = None,
+) -> None:
+    layers_to_freeze = list(BACKBONE_LAYER_NAMES)
+    if unfreeze_layers is not None:
+        layers_to_freeze = [layer for layer in layers_to_freeze if layer not in unfreeze_layers]
+    for layer_name in layers_to_freeze:
+        layer = getattr(model.backbone, layer_name, None)
+        if layer is not None:
+            layer.eval()
 
 
 def make_optimizer(

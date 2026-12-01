@@ -75,6 +75,7 @@ class TrainingConfig(omegaconf.dictconfig.DictConfig):
     run_id: Optional[str] = None
     resume_run_id: Optional[str] = None
     run_id_pretrain: Optional[str] = None
+    pretrain_checkpoint: str = "checkpoint.pth.tar"
     save_dir: Optional[str] = None
     run_comment: str = ""
     run_postfix: str = str(np.random.randint(int(1e6)))
